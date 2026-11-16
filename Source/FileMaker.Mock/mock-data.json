@@ -1,0 +1,209 @@
+// FileMaker のモックのデータ (架空のサンプル)。書き方は Docs/FileMakerMock.md
+{
+  "database": "Sales",
+  "account": {"user": "mock_user", "password": "mock-password", "privilegeSet": "[Full Access]"},
+  "accounts": [
+    {"user": "taro.yamada@example.com", "password": "taro-password", "privilegeSet": "営業"},
+    {"user": "hanako.sato@example.com", "password": "hanako-password", "privilegeSet": "閲覧のみ"}
+  ],
+  "maxPageSize": 10000,
+  "valueLists": {
+    "顧客ステータス": [
+      {"value": "Active", "display": "取引中"},
+      {"value": "Prospect", "display": "見込み"},
+      {"value": "Suspended", "display": "取引停止"}
+    ],
+    "商品分類": ["紙", "筆記具", "ファイル", "事務用品", "事務機器"]
+  },
+  "scripts": {
+    "CLBIdentity": {"action": "identity"},
+    "CountOrders": {"action": "count", "table": "Orders", "field": "CustomerID"},
+    "Echo": {"action": "echo"},
+    "Ping": {"result": "pong"},
+    "FailScript": {"action": "error", "code": 3, "result": "このスクリプトは失敗します"}
+  },
+  "tables": {
+    "Customers": {
+      "key": "CustomerID",
+      "fields": {
+        "CustomerID": "text",
+        "会社名": {"type": "text", "required": true},
+        "Contact Name": "text",
+        "Prefecture": "text",
+        "Status": {"type": "text", "valueList": "顧客ステータス"},
+        "CreditLimit": "number",
+        "IsActive": "number",
+        "UpdatedAt": "timestamp"
+      },
+      "rows": [
+        {"CustomerID": "C-001", "会社名": "株式会社アルファ商事", "Contact Name": "Sato A.", "Prefecture": "東京都", "Status": "Active", "CreditLimit": 500000, "IsActive": 1, "UpdatedAt": "2026-01-01T00:00:00Z"},
+        {"CustomerID": "C-002", "会社名": "ベータ食品株式会社", "Contact Name": "Suzuki B.", "Prefecture": "大阪府", "Status": "Active", "CreditLimit": 1200000, "IsActive": 1, "UpdatedAt": "2026-02-08T05:13:00Z"},
+        {"CustomerID": "C-003", "会社名": "ガンマ工業株式会社", "Contact Name": "Takahashi C.", "Prefecture": "愛知県", "Status": "Active", "CreditLimit": 300000, "IsActive": 1, "UpdatedAt": "2026-03-15T10:26:00Z"},
+        {"CustomerID": "C-004", "会社名": "株式会社デルタ物流", "Contact Name": "Tanaka D.", "Prefecture": "福岡県", "Status": "Prospect", "CreditLimit": 0, "IsActive": 1, "UpdatedAt": "2026-04-22T15:39:00Z"},
+        {"CustomerID": "C-005", "会社名": "イプシロン電機株式会社", "Contact Name": "Ito E.", "Prefecture": null, "Status": "Suspended", "CreditLimit": 2500000, "IsActive": 0, "UpdatedAt": "2026-05-02T20:52:00Z"},
+        {"CustomerID": "C-006", "会社名": "ゼータ建設株式会社", "Contact Name": "Watanabe F.", "Prefecture": "東京都", "Status": "Active", "CreditLimit": 750000, "IsActive": 1, "UpdatedAt": "2026-06-09T01:05:00Z"},
+        {"CustomerID": "C-007", "会社名": "株式会社イータ印刷", "Contact Name": "Yamamoto G.", "Prefecture": "大阪府", "Status": "Active", "CreditLimit": 1000000, "IsActive": 1, "UpdatedAt": "2026-07-16T06:18:00Z"},
+        {"CustomerID": "C-008", "会社名": "シータ製薬株式会社", "Contact Name": "Nakamura H.", "Prefecture": "神奈川県", "Status": null, "CreditLimit": 50000.5, "IsActive": 1, "UpdatedAt": "2026-08-23T11:31:00Z"},
+        {"CustomerID": "C-009", "会社名": "イオタ繊維株式会社", "Contact Name": "Kobayashi I.", "Prefecture": "東京都", "Status": "Prospect", "CreditLimit": 1800000, "IsActive": 1, "UpdatedAt": "2026-09-03T16:44:00Z"},
+        {"CustomerID": "C-010", "会社名": "株式会社カッパ精密", "Contact Name": "Kato J.", "Prefecture": "宮城県", "Status": "Suspended", "CreditLimit": 600000, "IsActive": 0, "UpdatedAt": "2026-01-10T21:57:00Z"},
+        {"CustomerID": "C-011", "会社名": "ラムダ設計株式会社", "Contact Name": "Sato K.", "Prefecture": "東京都", "Status": "Active", "CreditLimit": 600000, "IsActive": 1, "UpdatedAt": "2026-02-17T02:10:00Z"},
+        {"CustomerID": "C-012", "会社名": "ミュー化学株式会社", "Contact Name": "Suzuki L.", "Prefecture": "大阪府", "Status": "Active", "CreditLimit": null, "IsActive": 1, "UpdatedAt": "2026-03-24T07:23:00Z"},
+        {"CustomerID": "C-013", "会社名": "株式会社ニュー運輸", "Contact Name": "Takahashi M.", "Prefecture": "愛知県", "Status": "Active", "CreditLimit": 400000, "IsActive": 1, "UpdatedAt": "2026-04-04T12:36:00Z"},
+        {"CustomerID": "C-014", "会社名": "クシー農園株式会社", "Contact Name": "Tanaka N.", "Prefecture": "福岡県", "Status": "Prospect", "CreditLimit": 100000, "IsActive": 1, "UpdatedAt": "2026-05-11T17:49:00Z"},
+        {"CustomerID": "C-015", "会社名": "オミクロン書房株式会社", "Contact Name": "Ito O.", "Prefecture": "北海道", "Status": "Suspended", "CreditLimit": 2600000, "IsActive": 0, "UpdatedAt": "2026-06-18T22:02:00Z"},
+        {"CustomerID": "C-016", "会社名": "株式会社パイ技研", "Contact Name": null, "Prefecture": "東京都", "Status": "Active", "CreditLimit": 850000, "IsActive": 1, "UpdatedAt": "2026-07-25T03:15:00Z"},
+        {"CustomerID": "C-017", "会社名": "ロー産業株式会社", "Contact Name": "Yamamoto Q.", "Prefecture": "大阪府", "Status": "Active", "CreditLimit": 1100000, "IsActive": 1, "UpdatedAt": "2026-08-05T08:28:00Z"},
+        {"CustomerID": "C-018", "会社名": "サニーズ・ベーカリー (O'Hara 店)", "Contact Name": "Nakamura R.", "Prefecture": "神奈川県", "Status": "Active", "CreditLimit": 150000.5, "IsActive": 1, "UpdatedAt": "2026-09-12T13:41:00Z"},
+        {"CustomerID": "C-019", "会社名": "株式会社タウ製作所", "Contact Name": "Kobayashi S.", "Prefecture": "東京都", "Status": "Prospect", "CreditLimit": 1900000, "IsActive": 1, "UpdatedAt": "2026-01-19T18:54:00Z"},
+        {"CustomerID": "C-020", "会社名": "ウプシロンサービス株式会社", "Contact Name": "Kato T.", "Prefecture": "宮城県", "Status": "Suspended", "CreditLimit": 700000, "IsActive": 0, "UpdatedAt": null}
+      ]
+    },
+    "Products": {
+      "key": "ProductCode",
+      "fields": {
+        "ProductCode": "text",
+        "ProductName": {"type": "text", "required": true},
+        "Category": {"type": "text", "valueList": "商品分類"},
+        "UnitPrice": "number",
+        "Discontinued": "number",
+        "発売日": "date"
+      },
+      "rows": [
+        {"ProductCode": "P-100", "ProductName": "A4 コピー用紙 500 枚", "Category": "紙", "UnitPrice": 450, "Discontinued": 0, "発売日": "2020-04-01"},
+        {"ProductCode": "P-110", "ProductName": "A3 コピー用紙 500 枚", "Category": "紙", "UnitPrice": 980, "Discontinued": 0, "発売日": "2020-04-01"},
+        {"ProductCode": "P-200", "ProductName": "ボールペン 黒 10 本", "Category": "筆記具", "UnitPrice": 600, "Discontinued": 0, "発売日": "2021-07-15"},
+        {"ProductCode": "P-210", "ProductName": "ボールペン 赤 10 本", "Category": "筆記具", "UnitPrice": 600, "Discontinued": 1, "発売日": "2021-07-15"},
+        {"ProductCode": "P-300", "ProductName": "クリアファイル 100 枚", "Category": "ファイル", "UnitPrice": 1200, "Discontinued": 0, "発売日": "2022-01-10"},
+        {"ProductCode": "P-310", "ProductName": "リングファイル A4", "Category": "ファイル", "UnitPrice": 380.5, "Discontinued": 0, "発売日": null},
+        {"ProductCode": "P-400", "ProductName": "付箋 75mm 角", "Category": "事務用品", "UnitPrice": 250, "Discontinued": 0, "発売日": "2023-09-01"},
+        {"ProductCode": "P-500", "ProductName": "電卓 12 桁", "Category": "事務機器", "UnitPrice": 3200, "Discontinued": 0, "発売日": "2024-03-20"}
+      ]
+    },
+    "Orders": {
+      "key": "OrderID",
+      "autoKey": "serial",
+      "fields": {
+        "OrderID": "number",
+        "CustomerID": {"type": "text", "required": true},
+        "OrderDate": {"type": "date", "required": true},
+        "Amount": "number",
+        "Note": "text",
+        "AmountWithTax": {"type": "number", "calculation": "round([Amount] * 1.1)"},
+        "Version": "number",
+        "Deleted": "number"
+      },
+      "rows": [
+        {"OrderID": 1001, "CustomerID": "C-001", "OrderDate": "2025-01-01", "Amount": 44380, "Note": null, "Version": 1, "Deleted": 0},
+        {"OrderID": 1002, "CustomerID": "C-008", "OrderDate": "2025-02-04", "Amount": 600, "Note": "至急", "Version": 2, "Deleted": 0},
+        {"OrderID": 1003, "CustomerID": "C-015", "OrderDate": "2025-03-07", "Amount": 4300, "Note": "午前中に配送", "Version": 3, "Deleted": 0},
+        {"OrderID": 1004, "CustomerID": "C-002", "OrderDate": "2025-04-10", "Amount": 14600, "Note": null, "Version": 1, "Deleted": 0},
+        {"OrderID": 1005, "CustomerID": "C-009", "OrderDate": "2025-05-13", "Amount": 2663.5, "Note": "請求書は別送", "Version": 2, "Deleted": 0},
+        {"OrderID": 1006, "CustomerID": "C-016", "OrderDate": "2025-06-16", "Amount": 9110, "Note": null, "Version": 3, "Deleted": 1},
+        {"OrderID": 1007, "CustomerID": "C-003", "OrderDate": "2025-07-19", "Amount": 44624.5, "Note": "倉庫 B から出荷", "Version": 1, "Deleted": 0},
+        {"OrderID": 1008, "CustomerID": "C-010", "OrderDate": "2025-08-22", "Amount": 450, "Note": "分納可", "Version": 2, "Deleted": 0},
+        {"OrderID": 1009, "CustomerID": "C-017", "OrderDate": "2025-09-25", "Amount": 7740, "Note": null, "Version": 3, "Deleted": 0},
+        {"OrderID": 1010, "CustomerID": "C-004", "OrderDate": "2025-10-28", "Amount": null, "Note": "見積 No.2026-15 に基づく", "Version": 1, "Deleted": 0},
+        {"OrderID": 1011, "CustomerID": "C-011", "OrderDate": "2025-11-03", "Amount": 4200, "Note": null, "Version": 2, "Deleted": 0},
+        {"OrderID": 1012, "CustomerID": "C-018", "OrderDate": "2025-12-06", "Amount": 14000, "Note": "至急", "Version": 3, "Deleted": 0},
+        {"OrderID": 1013, "CustomerID": "C-005", "OrderDate": "2026-01-09", "Amount": 11385.5, "Note": "午前中に配送", "Version": 1, "Deleted": 0},
+        {"OrderID": 1014, "CustomerID": "C-012", "OrderDate": "2026-02-12", "Amount": 250, "Note": null, "Version": 2, "Deleted": 0},
+        {"OrderID": 1015, "CustomerID": "C-019", "OrderDate": "2026-03-15", "Amount": 15600, "Note": "請求書は別送", "Version": 3, "Deleted": 0},
+        {"OrderID": 1016, "CustomerID": "C-006", "OrderDate": "2026-04-18", "Amount": 5100, "Note": null, "Version": 1, "Deleted": 0},
+        {"OrderID": 1017, "CustomerID": "C-013", "OrderDate": "2026-05-21", "Amount": 6860, "Note": "倉庫 B から出荷", "Version": 2, "Deleted": 0},
+        {"OrderID": 1018, "CustomerID": "C-020", "OrderDate": "2026-06-24", "Amount": 8063.5, "Note": "分納可", "Version": 3, "Deleted": 1},
+        {"OrderID": 1019, "CustomerID": "C-007", "OrderDate": "2026-07-27", "Amount": 17920, "Note": null, "Version": 1, "Deleted": 0},
+        {"OrderID": 1020, "CustomerID": "C-014", "OrderDate": "2026-08-02", "Amount": 1200, "Note": "見積 No.2026-15 に基づく", "Version": 2, "Deleted": 0},
+        {"OrderID": 1021, "CustomerID": "C-001", "OrderDate": "2026-09-05", "Amount": 2941.5, "Note": null, "Version": 3, "Deleted": 0},
+        {"OrderID": 1022, "CustomerID": "C-008", "OrderDate": "2026-10-08", "Amount": 18910, "Note": "至急", "Version": 1, "Deleted": 0},
+        {"OrderID": 1023, "CustomerID": "C-015", "OrderDate": "2026-11-11", "Amount": 22400, "Note": "午前中に配送", "Version": 2, "Deleted": 1},
+        {"OrderID": 1024, "CustomerID": "C-002", "OrderDate": "2026-12-14", "Amount": 4650, "Note": null, "Version": 3, "Deleted": 0},
+        {"OrderID": 1025, "CustomerID": "C-009", "OrderDate": "2026-01-17", "Amount": 44380, "Note": "請求書は別送", "Version": 1, "Deleted": 0}
+      ]
+    },
+    "OrderLines": {
+      "key": "LineID",
+      "autoKey": "uuid",
+      "fields": {
+        "LineID": "text",
+        "OrderID": {"type": "number", "required": true},
+        "ProductCode": "text",
+        "Quantity": "number",
+        "UnitPrice": "number",
+        "受け取り時刻": "time"
+      },
+      "rows": [
+        {"LineID": "A2AC77FD-36C6-4C2A-B238-F89B35DAA570", "OrderID": 1001, "ProductCode": "P-110", "Quantity": 11, "UnitPrice": 980, "受け取り時刻": "09:00:00"},
+        {"LineID": "565B8FB4-EE30-4EE3-9B5B-E285678F1F9D", "OrderID": 1001, "ProductCode": "P-300", "Quantity": 4, "UnitPrice": 1200, "受け取り時刻": "10:15:00"},
+        {"LineID": "931F33F5-525B-4613-A5A7-D0E28115DD9A", "OrderID": 1001, "ProductCode": "P-500", "Quantity": 9, "UnitPrice": 3200, "受け取り時刻": "11:30:00"},
+        {"LineID": "B006C93F-3057-4F95-8184-9382035E26FB", "OrderID": 1002, "ProductCode": "P-200", "Quantity": 1, "UnitPrice": 600, "受け取り時刻": null},
+        {"LineID": "8080AF8D-857A-45C4-8296-AB1301ADFA28", "OrderID": 1003, "ProductCode": "P-210", "Quantity": 3, "UnitPrice": 600, "受け取り時刻": "13:00:00"},
+        {"LineID": "5D343B47-FDD0-4802-930B-EADDA0CE37D9", "OrderID": 1003, "ProductCode": "P-400", "Quantity": 10, "UnitPrice": 250, "受け取り時刻": "14:15:00"},
+        {"LineID": "904023D8-3EB6-4079-B062-45C68095682E", "OrderID": 1004, "ProductCode": "P-300", "Quantity": 5, "UnitPrice": 1200, "受け取り時刻": "15:30:00"},
+        {"LineID": "5B584C94-8FB4-4647-AFE6-879085600DBF", "OrderID": 1004, "ProductCode": "P-500", "Quantity": 1, "UnitPrice": 3200, "受け取り時刻": "16:45:00"},
+        {"LineID": "DFDABA17-D518-42A6-81DE-C90C8EC32BCF", "OrderID": 1004, "ProductCode": "P-200", "Quantity": 9, "UnitPrice": 600, "受け取り時刻": "17:00:00"},
+        {"LineID": "92A25D95-3963-45EF-895F-EA42B4DD37AA", "OrderID": 1005, "ProductCode": "P-310", "Quantity": 7, "UnitPrice": 380.5, "受け取り時刻": "09:15:00"},
+        {"LineID": "A49B9696-751E-4402-A733-3AD46F48A5A0", "OrderID": 1006, "ProductCode": "P-400", "Quantity": 9, "UnitPrice": 250, "受け取り時刻": null},
+        {"LineID": "E5E8F6BE-7753-4041-880B-16D31F61397E", "OrderID": 1006, "ProductCode": "P-110", "Quantity": 7, "UnitPrice": 980, "受け取り時刻": "11:45:00"},
+        {"LineID": "D107033F-3A53-4406-AF19-13543470DDB2", "OrderID": 1007, "ProductCode": "P-500", "Quantity": 11, "UnitPrice": 3200, "受け取り時刻": "12:00:00"},
+        {"LineID": "F089A5D3-01B2-4B44-817B-200F94489BBD", "OrderID": 1007, "ProductCode": "P-200", "Quantity": 10, "UnitPrice": 600, "受け取り時刻": "13:15:00"},
+        {"LineID": "B67689B6-7C60-465C-A541-9878368A6AE5", "OrderID": 1007, "ProductCode": "P-310", "Quantity": 9, "UnitPrice": 380.5, "受け取り時刻": "14:30:00"},
+        {"LineID": "236C9B37-B991-48C2-B14A-340A28638282", "OrderID": 1008, "ProductCode": "P-100", "Quantity": 1, "UnitPrice": 450, "受け取り時刻": "15:45:00"},
+        {"LineID": "8C4D3DF5-889F-434C-BA1C-22F23FD7CB1B", "OrderID": 1009, "ProductCode": "P-110", "Quantity": 3, "UnitPrice": 980, "受け取り時刻": "16:00:00"},
+        {"LineID": "1D7E7A5B-648D-4236-8604-8F5F3C82433A", "OrderID": 1009, "ProductCode": "P-300", "Quantity": 4, "UnitPrice": 1200, "受け取り時刻": null},
+        {"LineID": "34349D2D-14C6-414B-9771-A7BD2A7C7180", "OrderID": 1010, "ProductCode": "P-200", "Quantity": 5, "UnitPrice": 600, "受け取り時刻": "09:30:00"},
+        {"LineID": "A0C53575-7F3D-4FF2-B5A7-BFA873492510", "OrderID": 1010, "ProductCode": "P-310", "Quantity": 7, "UnitPrice": 380.5, "受け取り時刻": "10:45:00"},
+        {"LineID": "1EA1D7B7-D146-418A-AAE1-AF8100DD369E", "OrderID": 1010, "ProductCode": "P-100", "Quantity": 9, "UnitPrice": 450, "受け取り時刻": "11:00:00"},
+        {"LineID": "9FA2BAA7-A0E4-4BB8-AFF7-443FEB3E8118", "OrderID": 1011, "ProductCode": "P-210", "Quantity": 7, "UnitPrice": 600, "受け取り時刻": "12:15:00"},
+        {"LineID": "6C5ACF4C-A048-4640-8A59-D6D1511153B1", "OrderID": 1012, "ProductCode": "P-300", "Quantity": 9, "UnitPrice": 1200, "受け取り時刻": "13:30:00"},
+        {"LineID": "638DCAAF-63A6-40D2-BE7B-00E0D60B43D6", "OrderID": 1012, "ProductCode": "P-500", "Quantity": 1, "UnitPrice": 3200, "受け取り時刻": "14:45:00"},
+        {"LineID": "8D5DFA7C-76D4-4C61-9F07-D096C2A73162", "OrderID": 1013, "ProductCode": "P-310", "Quantity": 11, "UnitPrice": 380.5, "受け取り時刻": null},
+        {"LineID": "4D9C12F3-1D48-4A4D-A2EC-E740E455FEEA", "OrderID": 1013, "ProductCode": "P-100", "Quantity": 4, "UnitPrice": 450, "受け取り時刻": "16:15:00"},
+        {"LineID": "F8AA9567-BC63-447D-A6BC-8C2262AB6050", "OrderID": 1013, "ProductCode": "P-210", "Quantity": 9, "UnitPrice": 600, "受け取り時刻": "17:30:00"},
+        {"LineID": "7D42ABCB-3B36-4B75-8610-3DE59F556435", "OrderID": 1014, "ProductCode": "P-400", "Quantity": 1, "UnitPrice": 250, "受け取り時刻": "09:45:00"},
+        {"LineID": "FC9C803A-FEFB-4DB0-BC83-6E8BEE80E36B", "OrderID": 1015, "ProductCode": "P-500", "Quantity": 3, "UnitPrice": 3200, "受け取り時刻": "10:00:00"},
+        {"LineID": "6743709E-11DE-47A9-82FD-4D580F546E2B", "OrderID": 1015, "ProductCode": "P-200", "Quantity": 10, "UnitPrice": 600, "受け取り時刻": "11:15:00"}
+      ]
+    },
+    "Staff": {
+      "key": "StaffID",
+      "fields": {
+        "StaffID": "text",
+        "Email": {"type": "text", "unique": true},
+        "氏名": {"type": "text", "required": true},
+        "Role": "text",
+        "IsActive": "number"
+      },
+      "rows": [
+        {"StaffID": "S-01", "Email": "taro.yamada@example.com", "氏名": "山田 太郎", "Role": "Manager", "IsActive": 1},
+        {"StaffID": "S-02", "Email": "hanako.sato@example.com", "氏名": "佐藤 花子", "Role": "Sales", "IsActive": 1},
+        {"StaffID": "S-03", "Email": "jiro.suzuki@example.com", "氏名": "鈴木 次郎", "Role": "Sales", "IsActive": 1},
+        {"StaffID": "S-04", "Email": "saburo.tanaka@example.com", "氏名": "田中 三郎", "Role": "Warehouse", "IsActive": 0},
+        {"StaffID": "S-05", "Email": "sakura.takahashi@example.com", "氏名": "高橋 さくら", "Role": "Accounting", "IsActive": 1},
+        {"StaffID": "S-06", "Email": null, "氏名": "伊藤 葵", "Role": "Sales", "IsActive": 1}
+      ]
+    },
+    "AuditLog": {
+      "fields": {
+        "EventTime": {"type": "timestamp", "required": true},
+        "Action": {"type": "text", "required": true},
+        "TableName": "text",
+        "RecordKey": "text",
+        "StaffID": "text"
+      },
+      "rows": [
+        {"EventTime": "2026-10-01T08:00:00Z", "Action": "Create", "TableName": "Orders", "RecordKey": "1001", "StaffID": "S-01"},
+        {"EventTime": "2026-10-03T09:11:07Z", "Action": "Update", "TableName": "Customers", "RecordKey": "C-002", "StaffID": "S-02"},
+        {"EventTime": "2026-10-05T10:22:14Z", "Action": "Update", "TableName": "OrderLines", "RecordKey": null, "StaffID": "S-03"},
+        {"EventTime": "2026-10-07T11:33:21Z", "Action": "Delete", "TableName": "Orders", "RecordKey": "1004", "StaffID": "S-04"},
+        {"EventTime": "2026-10-09T12:44:28Z", "Action": "Login", "TableName": null, "RecordKey": null, "StaffID": "S-05"},
+        {"EventTime": "2026-10-11T13:55:35Z", "Action": "Create", "TableName": "OrderLines", "RecordKey": null, "StaffID": "S-01"},
+        {"EventTime": "2026-10-13T14:06:42Z", "Action": "Update", "TableName": "Orders", "RecordKey": "1007", "StaffID": "S-02"},
+        {"EventTime": "2026-10-15T15:17:49Z", "Action": "Update", "TableName": "Customers", "RecordKey": "C-008", "StaffID": "S-03"},
+        {"EventTime": "2026-10-17T16:28:56Z", "Action": "Delete", "TableName": "OrderLines", "RecordKey": null, "StaffID": "S-04"},
+        {"EventTime": "2026-10-19T17:39:03Z", "Action": "Login", "TableName": null, "RecordKey": null, "StaffID": "S-05"},
+        {"EventTime": "2026-10-21T08:50:10Z", "Action": "Create", "TableName": "Customers", "RecordKey": "C-011", "StaffID": "S-01"},
+        {"EventTime": "2026-10-23T09:01:17Z", "Action": "Update", "TableName": "OrderLines", "RecordKey": null, "StaffID": "S-02"}
+      ]
+    }
+  }
+}

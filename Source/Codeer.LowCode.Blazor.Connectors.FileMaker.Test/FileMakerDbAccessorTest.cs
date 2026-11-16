@@ -1,0 +1,1041 @@
+using Codeer.LowCode.Blazor.Aggregation;
+using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
+using Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness;
+using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DesignLogic;
+using Codeer.LowCode.Blazor.Repository;
+using Codeer.LowCode.Blazor.Repository.Data;
+using Codeer.LowCode.Blazor.Repository.Match;
+using Codeer.LowCode.Blazor.SystemSettings;
+using System.Net;
+using System.Text.Json.Nodes;
+
+namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
+{
+    /// <summary>本体の ModuleDataIO を通して (本体が実際に組む SQL を読み替えて)、FileMaker への要求と戻りを確かめる。</summary>
+    public class FileMakerDbAccessorTest
+    {
+        FileMakerHarness _h = null!;
+
+        [SetUp]
+        public void SetUp() => _h = new FileMakerHarness();
+
+        [TearDown]
+        public void TearDown() => _h.Dispose();
+
+        static FieldValueMatchCondition Value(string variable, MatchComparison comparison, object? value)
+            => new() { SearchTargetVariable = variable, Comparison = comparison, Value = value == null ? new NullValue() : MultiTypeValue.Create(value) };
+
+        static string Unescape(string url) => Uri.UnescapeDataString(url);
+
+        // ---------------------------------------------------------------- 一覧
+
+        [Test]
+        public async Task 条件と並びとページつきの一覧と件数()
+        {
+            var rows = Enumerable.Range(0, 100).Select(i => FileMakerHarness.CustomerRow($"X{i}", "x")).ToList();
+            rows.Add(new JsonObject
+            {
+                ["CustomerID"] = "C1", ["Name"] = "Acme", ["CreditLimit"] = 1234.5m, ["IsActive"] = 1, ["StartDate"] = "2026-01-01",
+                ["OpenTime"] = "09:30:00", ["LastModified"] = "2026-03-04T05:06:07+09:00", ["RegionCode"] = "R1", ["ROWID"] = 77,
+            });
+            rows.Add(new JsonObject { ["CustomerID"] = "C2", ["Name"] = "Beta", ["IsActive"] = 0, ["CreditLimit"] = null });
+            _h.Fake.Rows["Customer"] = rows;
+            _h.Fake.Rows["Region"] = new() { new JsonObject { ["RegionCode"] = "R1", ["RegionName"] = "East" } };
+
+            var condition = new SearchCondition("Customer") { LimitCount = 50 };
+            condition.Condition = MultiMatchCondition.And(
+                Value("Name.Value", MatchComparison.Like, "ab%c"),
+                Value("IsActive.Value", MatchComparison.Equal, false),
+                Value("CreditLimit.Value", MatchComparison.GreaterThanOrEqual, 10m),
+                Value("StartDate.Value", MatchComparison.LessThan, new DateOnly(2026, 1, 2)));
+            condition.SortConditions.Add(new SortCondition { Variable = "Name.Value", IsDescending = true });
+
+            //ページは 0 始まり。2 ページ目 = $skip 100
+            var result = await _h.IO.GetListAsync(condition, 2);
+
+            const string filter = "(contains(Name,'ab%c')) and (IsActive eq 0) and (CreditLimit ge 10) and (StartDate lt 2026-01-02)";
+            var reads = _h.Fake.ReadRequests;
+            Assert.That(reads.Select(e => e.Table), Is.EqualTo(new[] { "Customer", "Customer", "Region" }));
+
+            //件数 (GET {表}/$count?$filter=...)
+            Assert.That(reads[0].IsCount, Is.True);
+            Assert.That(reads[0].Url, Does.StartWith(FakeFileMaker.DatabaseUrl + "/Customer/$count?"));
+            Assert.That(reads[0].Query("$filter"), Is.EqualTo(filter));
+            Assert.That(reads[0].QueryKeys(), Is.EqualTo(new[] { "$filter" }));
+
+            //一覧
+            Assert.That(reads[1].Query("$select"), Is.EqualTo("CustomerID,Name,CreditLimit,IsActive,StartDate,OpenTime,LastModified,RegionCode"));
+            Assert.That(reads[1].Query("$filter"), Is.EqualTo(filter));
+            Assert.That(reads[1].Query("$orderby"), Is.EqualTo("Name desc,CustomerID"));
+            Assert.That(reads[1].Query("$top"), Is.EqualTo("50"));
+            Assert.That(reads[1].Query("$skip"), Is.EqualTo("100"));
+            Assert.That(reads[1].Url, Does.StartWith(FakeFileMaker.DatabaseUrl + "/Customer?"));
+
+            //結合先 (LinkField の表示名) は値を集めて読む
+            Assert.That(reads[2].Query("$filter"), Is.EqualTo("RegionCode eq 'R1'"));
+            Assert.That(reads[2].Query("$select"), Is.EqualTo("RegionCode,RegionName"));
+
+            Assert.That(result.TotalCount, Is.EqualTo(102));
+            Assert.That(result.PageCount, Is.EqualTo(3));
+            Assert.That(result.Items, Has.Count.EqualTo(2));
+
+            var first = result.Items[0].Fields;
+            Assert.That(((IdFieldData)first["Id"]).Value, Is.EqualTo("C1"));
+            Assert.That(((TextFieldData)first["Name"]).Value, Is.EqualTo("Acme"));
+            Assert.That(((NumberFieldData)first["CreditLimit"]).Value, Is.EqualTo(1234.5m));
+            Assert.That(((BooleanFieldData)first["IsActive"]).Value, Is.True);
+            Assert.That(((DateFieldData)first["StartDate"]).Value, Is.EqualTo(new DateOnly(2026, 1, 1)));
+            Assert.That(((TimeFieldData)first["OpenTime"]).Value, Is.EqualTo(new TimeOnly(9, 30, 0)));
+            //タイムスタンプは時差を捨てた壁時計の値
+            Assert.That(((DateTimeFieldData)first["LastModified"]).Value, Is.EqualTo(new DateTime(2026, 3, 4, 5, 6, 7)));
+            var link = (LinkFieldData)first["Region"];
+            Assert.That(link.Value, Is.EqualTo("R1"));
+            Assert.That(link.DisplayText, Is.EqualTo("East"));
+
+            var second = result.Items[1].Fields;
+            Assert.That(((BooleanFieldData)second["IsActive"]).Value, Is.False);
+            Assert.That(second.TryGetValue("CreditLimit", out var creditLimit) ? ((NumberFieldData)creditLimit).Value : null, Is.Null);
+            Assert.That(second.TryGetValue("Region", out var region) ? ((LinkFieldData)region).Value : null, Is.Null.Or.Empty);
+
+            //FileMaker のデータソースは包んだ IDbAccessor に渡らない
+            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+        }
+
+        [Test]
+        public async Task 件数を絞らない一覧はnextLinkをたどる()
+        {
+            _h.Fake.PageSize = 3;
+            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 7).Select(i => FileMakerHarness.CustomerRow($"C{i}", $"n{i}")).ToList();
+
+            var result = await _h.IO.GetListAsync(new SearchCondition("Customer"), 0);
+
+            Assert.That(result.Items.Select(e => ((IdFieldData)e.Fields["Id"]).Value), Is.EqualTo(Enumerable.Range(0, 7).Select(i => $"C{i}")));
+            var lists = _h.ListRequests("Customer");
+            Assert.That(lists, Has.Count.EqualTo(3));
+            //ページングが無いので並びは本体の既定 (Id の降順) だけ・$top を付けない
+            Assert.That(lists[0].Query("$orderby"), Is.EqualTo("CustomerID desc"));
+            Assert.That(lists[0].Query("$top"), Is.Null);
+            Assert.That(lists[1].Query("$skip"), Is.EqualTo("3"));
+            Assert.That(lists[2].Query("$skip"), Is.EqualTo("6"));
+        }
+
+        [Test]
+        public async Task nextLinkと件数は短い名前でも読む()
+        {
+            _h.Fake.PageSize = 2;
+            _h.Fake.UseShortAnnotations = true;
+            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 3).Select(i => FileMakerHarness.CustomerRow($"C{i}", $"n{i}")).ToList();
+
+            var all = await _h.IO.GetListAsync(new SearchCondition("Customer"), 0);
+            Assert.That(all.Items, Has.Count.EqualTo(3));
+
+            var paged = await _h.IO.GetListAsync(new SearchCondition("Customer") { LimitCount = 2 }, 0);
+            Assert.That(paged.TotalCount, Is.EqualTo(3));
+        }
+
+        [Test]
+        public void 件数を絞らない一覧がMaxRowsを超えたらエラー()
+        {
+            _h.Dispose();
+            _h = new FileMakerHarness(e => e.MaxRows = 5);
+            _h.Fake.PageSize = 3;
+            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 9).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x")).ToList();
+
+            Assert.That(async () => await _h.IO.GetListAsync(new SearchCondition("Customer"), 0),
+                Throws.InstanceOf<Exception>().With.Message.Contains("MaxRows"));
+            //黙って切り捨てず、超えた時点で止める
+            Assert.That(_h.ListRequests("Customer"), Has.Count.EqualTo(2));
+        }
+
+        [Test]
+        public async Task 一覧の検索の各形()
+        {
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C1", "A") };
+
+            async Task<string?> FilterOf(MatchConditionBase condition)
+            {
+                _h.Fake.Requests.Clear();
+                await _h.IO.GetListAsync(new SearchCondition("Customer") { Condition = condition, SelectFields = new() { "Id", "Name" } }, 0);
+                return _h.ListRequests("Customer").Single().Query("$filter");
+            }
+
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Equal, "A")), Is.EqualTo("Name eq 'A'"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.NotEqual, "A")), Is.EqualTo("Name ne 'A'"));
+            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.LessThan, 1m)), Is.EqualTo("CreditLimit lt 1"));
+            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.LessThanOrEqual, 1m)), Is.EqualTo("CreditLimit le 1"));
+            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.GreaterThan, 1m)), Is.EqualTo("CreditLimit gt 1"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Equal, null)), Is.EqualTo("Name eq null"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.NotEqual, null)), Is.EqualTo("Name ne null"));
+            Assert.That(await FilterOf(Value("LastModified.Value", MatchComparison.GreaterThanOrEqual, new DateTime(2026, 3, 4, 5, 6, 7))),
+                Is.EqualTo("LastModified ge 2026-03-04T05:06:07Z"));
+            Assert.That(await FilterOf(Value("OpenTime.Value", MatchComparison.Equal, new TimeOnly(9, 30))), Is.EqualTo("OpenTime eq 09:30:00"));
+            Assert.That(await FilterOf(Value("Region.Value", MatchComparison.In, new List<string> { "R1", "R2" })),
+                Is.EqualTo("(RegionCode eq 'R1') or (RegionCode eq 'R2')"));
+            Assert.That(await FilterOf(Value("Region.Value", MatchComparison.NotIn, new List<string> { "R1", "R2" })),
+                Is.EqualTo("not ((RegionCode eq 'R1') or (RegionCode eq 'R2'))"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Like, "O'Ne_il")), Is.EqualTo("contains(Name,'O''Ne_il')"));
+
+            var or = new MultiMatchCondition { IsOrMatch = true };
+            or.Children.Add(Value("Name.Value", MatchComparison.Equal, "A"));
+            or.Children.Add(Value("Name.Value", MatchComparison.Equal, "B"));
+            var not = new MultiMatchCondition { IsNot = true };
+            not.Children.Add(Value("CreditLimit.Value", MatchComparison.Equal, 0m));
+            Assert.That(await FilterOf(MultiMatchCondition.And(or, not)), Is.EqualTo("((Name eq 'A') or (Name eq 'B')) and (not (CreditLimit eq 0))"));
+        }
+
+        [Test]
+        public async Task 空のInは要求を送らずに0行()
+        {
+            var result = await _h.IO.GetListAsync(new SearchCondition("Customer") { Condition = Value("Region.Value", MatchComparison.In, new List<string>()) }, 0);
+            Assert.That(result.Items, Is.Empty);
+            Assert.That(_h.Fake.DataRequests, Is.Empty);
+        }
+
+        [Test]
+        public async Task 詳細はキーの条件で読む()
+        {
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("O'B", "Quote") };
+
+            var result = await _h.IO.GetListAsync(new SearchCondition("Customer") { Condition = Value("Id.Value", MatchComparison.Equal, "O'B") }, 0);
+
+            Assert.That(((TextFieldData)result.Items.Single().Fields["Name"]).Value, Is.EqualTo("Quote"));
+            Assert.That(_h.ListRequests("Customer").Single().Query("$filter"), Is.EqualTo("CustomerID eq 'O''B'"));
+        }
+
+        [Test]
+        public async Task 結合先の値は50個ずつ読み同じ値は最初の行()
+        {
+            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 120).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x", $"R{i}")).Append(FileMakerHarness.CustomerRow("CN", "no region")).ToList();
+            _h.Fake.Rows["Region"] = Enumerable.Range(0, 120).Select(i => new JsonObject { ["RegionCode"] = $"R{i}", ["RegionName"] = $"name{i}" })
+                .Append(new JsonObject { ["RegionCode"] = "R0", ["RegionName"] = "duplicate" }).ToList();
+
+            var result = await _h.IO.GetListAsync(new SearchCondition("Customer"), 0);
+
+            var regionReads = _h.Fake.ReadRequests.Where(e => e.Table == "Region").ToList();
+            Assert.That(regionReads, Has.Count.EqualTo(3));
+            //本体の既定の並び (Id の降順) は FileMaker が返した順のまま
+            var byId = result.Items.ToDictionary(e => ((IdFieldData)e.Fields["Id"]).Value!, e => e);
+            Assert.That(((LinkFieldData)byId["C0"].Fields["Region"]).DisplayText, Is.EqualTo("name0"));
+            Assert.That(((LinkFieldData)byId["C119"].Fields["Region"]).DisplayText, Is.EqualTo("name119"));
+            Assert.That(byId["CN"].Fields.TryGetValue("Region", out var none) ? ((LinkFieldData)none).DisplayText : null, Is.Null.Or.Empty);
+            Assert.That(regionReads.Sum(e => e.Query("$filter")!.Split(" or ").Length), Is.EqualTo(120));
+        }
+
+        [Test]
+        public async Task 二段の結合は親の結合を先に読む()
+        {
+            _h.Fake.Rows["Customer"] = new()
+            {
+                FileMakerHarness.CustomerRow("C1", "A", "R1"),
+                FileMakerHarness.CustomerRow("C2", "B", "R2"),
+                FileMakerHarness.CustomerRow("C3", "C"),
+            };
+            _h.Fake.Rows["Region"] = new()
+            {
+                new JsonObject { ["RegionCode"] = "R1", ["RegionName"] = "East", ["CountryID"] = "81" },
+                new JsonObject { ["RegionCode"] = "R2", ["RegionName"] = "West", ["CountryID"] = null },
+            };
+            _h.Fake.Rows["Country"] = new() { new JsonObject { ["CountryID"] = 81, ["CountryName"] = "Japan" } };
+
+            var result = await _h.IO.GetListAsync(new SearchCondition("CustomerWithCountry"), 0);
+
+            var reads = _h.Fake.ReadRequests;
+            Assert.That(reads.Select(e => e.Table), Is.EqualTo(new[] { "Customer", "Region", "Country" }));
+            Assert.That(reads[1].Query("$filter"), Is.EqualTo("(RegionCode eq 'R1') or (RegionCode eq 'R2')"));
+            //文字の CountryID を数字の CountryID に当てる (本体は結合の片側に CAST を付ける)
+            Assert.That(reads[2].Query("$filter"), Is.EqualTo("CountryID eq 81"));
+
+            var byId = result.Items.ToDictionary(e => ((IdFieldData)e.Fields["Id"]).Value!, e => e.Fields);
+            Assert.That(((LinkFieldData)byId["C1"]["Region"]).DisplayText, Is.EqualTo("East"));
+            var country = (LinkFieldData)byId["C1"]["Region.Country"];
+            Assert.That(country.Value, Is.EqualTo("81"));
+            Assert.That(country.DisplayText, Is.EqualTo("Japan"));
+            Assert.That(byId["C2"].TryGetValue("Region.Country", out var none) ? ((LinkFieldData)none).DisplayText : null, Is.Null.Or.Empty);
+            Assert.That(byId["C3"].TryGetValue("Region", out var noRegion) ? ((LinkFieldData)noRegion).DisplayText : null, Is.Null.Or.Empty);
+        }
+
+        // ---------------------------------------------------------------- 別の表を読んで値を集める条件・集計
+
+        //リンク越しの項目 (結合先の列) を検索に使うにはモジュールにその項目が要る (本体の決まり)
+        void AddRegionName() => _h.Design.Modules.Find("Customer")!.Fields.Add(new Codeer.LowCode.Blazor.Repository.Design.TextFieldDesign { Name = "Region.Name", DbColumn = "RegionName" });
+
+        [Test]
+        public async Task 結合先の列の条件は結合先を読んで値を集めてから主表を読む()
+        {
+            _h.Fake.Rows["Region"] = new() { new JsonObject { ["RegionCode"] = "R1", ["RegionName"] = "East" }, new JsonObject { ["RegionCode"] = "R2", ["RegionName"] = "Eastern" } };
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C1", "A", "R1"), FileMakerHarness.CustomerRow("C2", "B", "R2") };
+            AddRegionName();
+
+            await _h.IO.GetListAsync(new SearchCondition("Customer") { Condition = Value("Region.Name.Value", MatchComparison.Like, "East") }, 0);
+
+            var reads = _h.Fake.ReadRequests;
+            Assert.That(reads[0].Table, Is.EqualTo("Region"));
+            Assert.That(reads[0].Query("$filter"), Is.EqualTo("contains(RegionName,'East')"));
+            Assert.That(reads[0].Query("$select"), Is.EqualTo("RegionCode"));
+            Assert.That(reads[1].Table, Is.EqualTo("Customer"));
+            Assert.That(reads[1].Query("$filter"), Is.EqualTo("(RegionCode eq 'R1') or (RegionCode eq 'R2')"));
+        }
+
+        [Test]
+        public async Task 集めた値が50を超えると要求を分けキーで重ねを除く()
+        {
+            //モックの代わりの Fake は条件で絞らない (どの要求にも全部の行を返す)。分けた要求の結果をキーで重ねずにまとめることを見る
+            _h.Fake.Rows["Region"] = Enumerable.Range(0, 120).Select(i => new JsonObject { ["RegionCode"] = $"R{i}", ["RegionName"] = "x" }).ToList();
+            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 120).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x", $"R{i}")).ToList();
+            AddRegionName();
+
+            var result = await _h.IO.GetListAsync(new SearchCondition("Customer") { Condition = Value("Region.Name.Value", MatchComparison.Like, "x") }, 0);
+
+            var customerReads = _h.Fake.ReadRequests.Where(e => e.Table == "Customer" && e.Query("$filter") != null).ToList();
+            Assert.That(customerReads, Has.Count.EqualTo(3));
+            Assert.That(customerReads.Select(e => e.Query("$filter")!.Split(" or ").Length), Is.All.LessThanOrEqualTo(ODataTranslator.JoinBatchSize));
+            Assert.That(customerReads.Sum(e => e.Query("$filter")!.Split(" or ").Length), Is.EqualTo(120));
+            //分けて読むときは並び・ページを FileMaker に頼まない
+            Assert.That(customerReads.Select(e => e.Query("$orderby") ?? e.Query("$top")), Is.All.Null);
+            Assert.That(result.Items.Select(e => ((IdFieldData)e.Fields["Id"]).Value), Is.Unique);
+            Assert.That(result.Items, Has.Count.EqualTo(120));
+        }
+
+        [Test]
+        public async Task 集計の応答の数値は文字でも数値でも読み空の軸もグループにする()
+        {
+            _h.Fake.Rows["Region"] = new() { new JsonObject { ["RegionCode"] = "R1", ["RegionName"] = "East" } };
+            _h.Fake.Override(e => e.Table == "Customer" && e.Query("$apply") != null, _ => FakeFileMaker.Status(HttpStatusCode.OK, new JsonObject
+            {
+                ["value"] = new JsonArray
+                {
+                    new JsonObject { ["RegionCode"] = "R1", ["clb_n"] = "3", ["clb_m0"] = "12.5" },
+                    new JsonObject { ["RegionCode"] = null, ["clb_n"] = 2, ["clb_m0"] = null },
+                },
+            }.ToJsonString()));
+            var condition = new AggregateCondition("Customer");
+            condition.Groups.Add(new ValueGroup { Variable = "Region.Value" });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Sum, Variable = "CreditLimit.Value" });
+
+            var result = await _h.IO.AggregateAsync(condition);
+
+            var apply = _h.Fake.ReadRequests.Single(e => e.Query("$apply") != null);
+            Assert.That(apply.Query("$apply"), Is.EqualTo("groupby((RegionCode),aggregate(CustomerID with countdistinct as clb_n,CreditLimit with sum as clb_m0))"));
+            Assert.That(apply.QueryKeys(), Is.EqualTo(new[] { "$apply" }));
+            var rows = result.Rows.ToDictionary(e => e.Key(0) as string ?? "(null)");
+            Assert.That(rows["R1"].Number(0), Is.EqualTo(3));
+            Assert.That(rows["R1"].Number(1), Is.EqualTo(12.5m));
+            Assert.That(rows["R1"].Keys[0].DisplayText, Is.EqualTo("East"));
+            Assert.That(rows["(null)"].Number(0), Is.EqualTo(2));
+            Assert.That(rows["(null)"].Value(1), Is.Null);
+            Assert.That(result.TotalCount, Is.EqualTo(5));
+        }
+
+        [Test]
+        public async Task 軸なしの集計は応答が空でも1行()
+        {
+            _h.Fake.Override(e => e.Query("$apply") != null, _ => FakeFileMaker.Status(HttpStatusCode.OK, "{\"value\":[]}"));
+            var condition = new AggregateCondition("Customer");
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Max, Variable = "StartDate.Value" });
+
+            var result = await _h.IO.AggregateAsync(condition);
+
+            Assert.That(result.Rows.Single().Number(0), Is.EqualTo(0));
+            Assert.That(result.Rows.Single().Value(1), Is.Null);
+        }
+
+        [Test]
+        public void 集計の値が数値として読めなければFileMakerException()
+        {
+            _h.Fake.Override(e => e.Query("$apply") != null, _ => FakeFileMaker.Status(HttpStatusCode.OK, "{\"value\":[{\"clb_n\":\"many\"}]}"));
+            var condition = new AggregateCondition("Customer");
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+
+            Assert.That(async () => await _h.IO.AggregateAsync(condition), Throws.InstanceOf<FileMakerException>().With.Message.Contains("clb_n"));
+        }
+
+        [Test]
+        public async Task 複合キーの表の集計は行を読んでメモリで集計する()
+        {
+            _h.Fake.Rows["OrderLine"] = new()
+            {
+                new JsonObject { ["OrderID"] = 1, ["LineNo"] = 1, ["Product"] = "A" },
+                new JsonObject { ["OrderID"] = 1, ["LineNo"] = 2, ["Product"] = "B" },
+                new JsonObject { ["OrderID"] = 2, ["LineNo"] = 1, ["Product"] = "A" },
+            };
+            var condition = new AggregateCondition("OrderLine");
+            condition.Groups.Add(new ValueGroup { Variable = "Product.Value" });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+
+            var result = await _h.IO.AggregateAsync(condition);
+
+            Assert.That(_h.Fake.ReadRequests.Where(e => e.Query("$apply") != null), Is.Empty);
+            Assert.That(result.Rows.ToDictionary(e => (string)e.Key(0)!, e => e.Number(0)), Is.EquivalentTo(new Dictionary<string, decimal?> { ["A"] = 2, ["B"] = 1 }));
+        }
+
+        [Test]
+        public async Task 主キーの無い表はROWIDがId()
+        {
+            _h.Fake.Rows["Log"] = new() { new JsonObject { ["ROWID"] = 5, ["Message"] = "hello" } };
+
+            var result = await _h.IO.GetListAsync(new SearchCondition("Log"), 0);
+
+            Assert.That(((IdFieldData)result.Items.Single().Fields["Id"]).Value, Is.EqualTo("5"));
+            Assert.That(_h.ListRequests("Log").Single().Query("$select"), Is.EqualTo("ROWID,Message"));
+        }
+
+        // ---------------------------------------------------------------- 論理削除
+
+        [Test]
+        public async Task 論理削除の一覧は削除済みを除く()
+        {
+            await _h.IO.GetListAsync(new SearchCondition("CustomerSoft"), 0);
+            Assert.That(_h.ListRequests("Customer").Single().Query("$filter"), Is.EqualTo("(Deleted ne 1) or (Deleted eq null)"));
+        }
+
+        [Test]
+        public async Task 論理削除は先に件数を確かめてからPATCH()
+        {
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new()
+            {
+                new ModuleSubmitData { ModuleName = "CustomerSoft", Delete = new() { new ModuleDeleteInfo { ModuleName = "CustomerSoft", Id = "C5" } } },
+            });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            var data = _h.Fake.DataRequests;
+            Assert.That(data.Select(e => e.Method), Is.EqualTo(new[] { HttpMethod.Get, HttpMethod.Patch }));
+            Assert.That(data[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and ((Deleted ne 1) or (Deleted eq null))"));
+            Assert.That(data[0].IsCount, Is.True);
+            Assert.That(data[1].Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer('C5')"));
+            Assert.That(data[1].Body, Is.EqualTo("""{"Deleted":1}"""));
+        }
+
+        [Test]
+        public async Task 論理削除済みの行の論理削除は送らずに失敗()
+        {
+            _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new()
+            {
+                new ModuleSubmitData { ModuleName = "CustomerSoft", Delete = new() { new ModuleDeleteInfo { ModuleName = "CustomerSoft", Id = "C5" } } },
+            });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Not.Empty);
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+
+        // ---------------------------------------------------------------- 追加
+
+        [Test]
+        public async Task 追加はPOSTで採番されたキーを返す()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Post, r =>
+            {
+                var row = r.Json!.AsObject();
+                row["CustomerID"] = "C-100";
+                row["Total"] = 0;
+                return FakeFileMaker.Status(HttpStatusCode.Created, row.ToJsonString());
+            });
+            var tempId = IdFieldData.NewId();
+            var add = new ModuleData { Name = "Customer" };
+            add.Fields["Id"] = tempId;
+            add.Fields["Name"] = new TextFieldData { Value = "New" };
+            add.Fields["CreditLimit"] = new NumberFieldData { Value = 12.5m };
+            add.Fields["IsActive"] = new BooleanFieldData { Value = true };
+            add.Fields["StartDate"] = new DateFieldData { Value = new DateOnly(2026, 3, 4) };
+            add.Fields["OpenTime"] = new TimeFieldData { Value = new TimeOnly(9, 30) };
+            add.Fields["LastModified"] = new DateTimeFieldData { Value = new DateTime(2026, 3, 4, 5, 6, 7) };
+            add.Fields["Region"] = new LinkFieldData { Value = "R1" };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Id = tempId.Value!, Add = new() { add } } });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            Assert.That(results.Single().DestinationId, Is.EqualTo("C-100"));
+
+            var post = _h.Fake.WriteRequests.Single();
+            Assert.That(post.Method, Is.EqualTo(HttpMethod.Post));
+            Assert.That(post.Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer"));
+            Assert.That(post.Header("Prefer"), Is.EqualTo("return=representation"));
+            Assert.That(post.Header("Content-Type"), Does.StartWith("application/json"));
+            var body = post.Json!.AsObject();
+            Assert.That(body.Select(e => e.Key), Is.EquivalentTo(new[] { "Name", "CreditLimit", "IsActive", "StartDate", "OpenTime", "LastModified", "RegionCode" }));
+            Assert.That(body["Name"]!.GetValue<string>(), Is.EqualTo("New"));
+            Assert.That(body["CreditLimit"]!.GetValue<decimal>(), Is.EqualTo(12.5m));
+            Assert.That(body["IsActive"]!.GetValue<decimal>(), Is.EqualTo(1m));
+            Assert.That(body["StartDate"]!.GetValue<string>(), Is.EqualTo("2026-03-04"));
+            Assert.That(body["OpenTime"]!.GetValue<string>(), Is.EqualTo("09:30:00"));
+            //壁時計の値に Z を付ける (UTC に変換しない)
+            Assert.That(body["LastModified"]!.GetValue<string>(), Is.EqualTo("2026-03-04T05:06:07Z"));
+            Assert.That(body["RegionCode"]!.GetValue<string>(), Is.EqualTo("R1"));
+            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+        }
+
+        [Test]
+        public async Task 追加でキーが返らなければ結果不明()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => FakeFileMaker.Status(HttpStatusCode.Created, """{"Name":"New"}"""));
+            var add = new ModuleData { Name = "Customer" };
+            add.Fields["Name"] = new TextFieldData { Value = "New" };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Add = new() { add } } });
+
+            Assert.That(results.Single().ExceptionMessage, Does.Contain("did not return its key"));
+        }
+
+        [Test]
+        public async Task 追加の失敗は結果のExceptionMessageになる()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => FakeFileMaker.Error(HttpStatusCode.BadRequest, "504", "Field value does not meet validation."));
+            var add = new ModuleData { Name = "Customer" };
+            add.Fields["Name"] = new TextFieldData { Value = "New" };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Add = new() { add } } });
+
+            Assert.That(results.Single().ExceptionMessage, Does.Contain("Field value does not meet validation."));
+            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public async Task 読み取り専用の列は追加でnullなら送らず値があればエラー()
+        {
+            var add = new ModuleData { Name = "CustomerCalc" };
+            add.Fields["Name"] = new TextFieldData { Value = "New" };
+            add.Fields["Total"] = new NumberFieldData { Value = null };
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerCalc", Add = new() { add } } });
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            Assert.That(_h.Fake.WriteRequests.Single().Body, Is.EqualTo("""{"Name":"New"}"""));
+
+            _h.Fake.Requests.Clear();
+            add.Fields["Total"] = new NumberFieldData { Value = 5 };
+            results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerCalc", Add = new() { add } } });
+            Assert.That(results.Single().ExceptionMessage, Does.Contain("read-only"));
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+
+        [Test]
+        public async Task 一括追加は1件ずつPOSTし途中で失敗したら作成済みの件数とキーを返す()
+        {
+            var threshold = ModuleDataIO.BulkAddThreshold;
+            ModuleDataIO.BulkAddThreshold = 1;
+            try
+            {
+                //2 件目で失敗
+                _h.Fake.Override(e => e.Method == HttpMethod.Post && e.Body.Contains("\"B\""), _ => FakeFileMaker.Error(HttpStatusCode.BadRequest, "504", "Validation failed."));
+                var adds = new[] { "A", "B", "C" }.Select(name =>
+                {
+                    var data = new ModuleData { Name = "Customer" };
+                    data.Fields["Name"] = new TextFieldData { Value = name };
+                    return data;
+                }).ToList();
+
+                var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Add = adds, NoTemporaryIdResolution = true } });
+
+                var message = results.Single().ExceptionMessage;
+                Assert.That(message, Does.Contain("1 of 3 records had been created (keys: K1)"));
+                Assert.That(message, Does.Contain("Validation failed."));
+                //失敗したところで止める
+                Assert.That(_h.Fake.WriteRequests.Select(e => e.Json!["Name"]!.GetValue<string>()), Is.EqualTo(new[] { "A", "B" }));
+            }
+            finally
+            {
+                ModuleDataIO.BulkAddThreshold = threshold;
+            }
+        }
+
+        [Test]
+        public async Task 一括追加は全部作れれば件数を返す()
+        {
+            var threshold = ModuleDataIO.BulkAddThreshold;
+            ModuleDataIO.BulkAddThreshold = 1;
+            try
+            {
+                var adds = new[] { "A", "B" }.Select(name =>
+                {
+                    var data = new ModuleData { Name = "Customer" };
+                    data.Fields["Name"] = new TextFieldData { Value = name };
+                    data.Fields["CreditLimit"] = new NumberFieldData { Value = 1 };
+                    return data;
+                }).ToList();
+
+                var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Add = adds, NoTemporaryIdResolution = true } });
+
+                Assert.That(results.Single().ExceptionMessage, Is.Empty);
+                Assert.That(_h.Fake.WriteRequests.Select(e => e.Body), Is.EqualTo(new[] { """{"Name":"A","CreditLimit":1}""", """{"Name":"B","CreditLimit":1}""" }));
+            }
+            finally
+            {
+                ModuleDataIO.BulkAddThreshold = threshold;
+            }
+        }
+
+        // ---------------------------------------------------------------- 更新・削除
+
+        [Test]
+        public async Task 更新はPATCHで変えた項目だけを送る()
+        {
+            var update = new ModuleData { Name = "Customer" };
+            update.Fields["Id"] = new IdFieldData { Value = "O'B" };
+            update.Fields["Name"] = new TextFieldData { Value = null };
+            update.Fields["CreditLimit"] = new NumberFieldData { Value = 0 };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Id = "O'B", Update = new() { update } } });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            var patch = _h.Fake.DataRequests.Single();
+            Assert.That(patch.Method, Is.EqualTo(HttpMethod.Patch));
+            Assert.That(patch.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer('O''B')"));
+            Assert.That(patch.Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer('O''B')"));
+            Assert.That(patch.Body, Is.EqualTo("""{"Name":null,"CreditLimit":0}"""));
+            //無いキーへの PATCH で行が作られないように
+            Assert.That(patch.Header("If-Match"), Is.EqualTo("*"));
+            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
+        }
+
+        [Test]
+        public async Task 数字のキーの行はキーを引用符なしで書く()
+        {
+            var update = new ModuleData { Name = "Log" };
+            update.Fields["Id"] = new IdFieldData { Value = "5" };
+            update.Fields["Message"] = new TextFieldData { Value = "x" };
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Log", Id = "5", Update = new() { update } } });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            Assert.That(_h.Fake.WriteRequests.Single().Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Log(5)"));
+        }
+
+        [Test]
+        public async Task 読み取り専用の列の更新はエラー()
+        {
+            var update = new ModuleData { Name = "CustomerCalc" };
+            update.Fields["Id"] = new IdFieldData { Value = "C5" };
+            update.Fields["Total"] = new NumberFieldData { Value = 1 };
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerCalc", Id = "C5", Update = new() { update } } });
+
+            Assert.That(results.Single().ExceptionMessage, Does.Contain("read-only"));
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+
+        [Test]
+        public async Task 複合キーの表は書き込めない()
+        {
+            var update = new ModuleData { Name = "OrderLine" };
+            update.Fields["Id"] = new IdFieldData { Value = "1" };
+            update.Fields["Product"] = new TextFieldData { Value = "x" };
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "OrderLine", Id = "1", Update = new() { update } } });
+
+            Assert.That(results.Single().ExceptionMessage, Does.Contain("composite key"));
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+
+        [Test]
+        public async Task 無い行の更新は結果のExceptionMessageになる()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Patch, _ => FakeFileMaker.Error(HttpStatusCode.NotFound, "101", "Record is missing"));
+            var update = new ModuleData { Name = "Customer" };
+            update.Fields["Id"] = new IdFieldData { Value = "C9" };
+            update.Fields["Name"] = new TextFieldData { Value = "X" };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Id = "C9", Update = new() { update } } });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Not.Empty);
+            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public async Task 削除はDELETE()
+        {
+            var results = await _h.IO.SubmitWithTransactionAsync(new()
+            {
+                new ModuleSubmitData { ModuleName = "Customer", Delete = new() { new ModuleDeleteInfo { ModuleName = "Customer", Id = "C5" } } },
+            });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            var delete = _h.Fake.DataRequests.Single();
+            Assert.That(delete.Method, Is.EqualTo(HttpMethod.Delete));
+            Assert.That(delete.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer('C5')"));
+            Assert.That(delete.Header("If-Match"), Is.Null);
+        }
+
+        static ModuleData LockedUpdate()
+        {
+            var update = new ModuleData { Name = "CustomerLocked" };
+            update.Fields["Id"] = new IdFieldData { Value = "C5" };
+            update.Fields["Name"] = new TextFieldData { Value = "X" };
+            update.Fields[SystemFieldNames.OptimisticLocking] = new OptimisticLockingFieldData { Value = MultiTypeValue.Create(new DateTime(2026, 3, 4, 5, 6, 7)) };
+            return update;
+        }
+
+        [Test]
+        public async Task 楽観ロックつきの更新は先に件数を確かめ0件ならPATCHしない()
+        {
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
+            //版の条件つきは 0 件、キーだけなら 1 件 (= 別の更新が入った)
+            _h.Fake.Override(e => e.IsCount && e.Query("$filter")!.Contains("LastModified"), _ => FakeFileMaker.Count(0));
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerLocked", Id = "C5", Update = new() { LockedUpdate() } } });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Not.Empty);
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+            var reads = _h.Fake.ReadRequests;
+            Assert.That(reads[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq 2026-03-04T05:06:07Z)"));
+            //本体が失敗の理由を確かめる件数 (キーだけ)
+            Assert.That(reads[1].Query("$filter"), Is.EqualTo("CustomerID eq 'C5'"));
+        }
+
+        [Test]
+        public async Task 楽観ロックつきの更新は件数が1ならPATCHする()
+        {
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerLocked", Id = "C5", Update = new() { LockedUpdate() } } });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            var data = _h.Fake.DataRequests;
+            Assert.That(data.Select(e => e.Method), Is.EqualTo(new[] { HttpMethod.Get, HttpMethod.Patch }));
+            Assert.That(data[1].Body, Is.EqualTo("""{"Name":"X"}"""));
+        }
+
+        // ---------------------------------------------------------------- 振り分け
+
+        [Test]
+        public async Task FileMaker以外のデータソースは包んだIDbAccessorに渡る()
+        {
+            var a = _h.Accessor;
+            Assert.That(a.GetDataSource("Main")!.DataSourceType, Is.EqualTo(DataSourceType.SQLite));
+            Assert.That((await a.QueryAsync("Main", "select 1", new()))[0]["inner"], Is.EqualTo("row"));
+            Assert.That(await a.ExecuteAsync("Main", "update x set a=1", new()), Is.EqualTo(7));
+            Assert.That(await a.InsertAsync("Main", "insert into x(a) values(1)", new()), Is.EqualTo("inner-id"));
+            Assert.Throws<NotSupportedException>(() => a.GetConnection("Main"));
+            Assert.That(a.GetTransaction("Main"), Is.Null);
+            Assert.That(a.ConvertFieldValueToDbValue("Main", "X", 1), Is.EqualTo("inner-converted"));
+            Assert.That(a.ConvertDbValueToFieldValue("Main", 1, typeof(int)), Is.EqualTo("inner-converted"));
+            Assert.That((await a.ExecuteSqlCommandAsync("Main", new DbSqlCommand { CommandText = "x" })).ReturnValue, Is.EqualTo(1));
+            Assert.That((await a.GetCustomTableDefinitionsAsync("Main"))!.Single().Name, Is.EqualTo("inner_table"));
+            Assert.That((await a.GetCustomTableDefinitionsAsync("Main", "t"))!.Name, Is.EqualTo("t"));
+            Assert.That(_h.Fake.Requests, Is.Empty);
+        }
+
+        [Test]
+        public void GetDataSourceはPostgreSQLで接続文字列を返さない()
+        {
+            var dataSource = _h.Accessor.GetDataSource("FM")!;
+            Assert.That(dataSource.Name, Is.EqualTo("FM"));
+            Assert.That(dataSource.DataSourceType, Is.EqualTo(DataSourceType.PostgreSQL));
+            Assert.That(dataSource.ConnectionString, Is.Empty);
+        }
+
+        [Test]
+        public async Task 表の定義はmetadataを1回だけ読む()
+        {
+            var tables = (await _h.Accessor.GetCustomTableDefinitionsAsync("FM"))!;
+            Assert.That(tables.Select(e => e.Name), Is.EqualTo(new[] { "Customer", "Region", "Country", "Log", "OrderLine" }));
+            var customer = (await _h.Accessor.GetCustomTableDefinitionsAsync("FM", "Customer"))!;
+            Assert.That(customer.Columns.Select(e => e.Name), Does.Contain("顧客 名").And.Not.Contain("Photo"));
+            Assert.That(customer.Columns.All(e => e.IsNullable), Is.True);
+            Assert.That(_h.Fake.Requests.Count(e => e.IsMetadata), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void SQLの直接実行とGetConnectionは例外()
+        {
+            //SQL 文は実行しない (ストアドプロシージャ = スクリプトの実行だけ。FileMakerScriptTest)
+            Assert.That(async () => await _h.Accessor.ExecuteSqlCommandAsync("FM", new DbSqlCommand { CommandText = "select 1" }),
+                Throws.InstanceOf<FileMakerException>().With.Message.Contains("StoredProcedure"));
+            Assert.Throws<FileMakerException>(() => _h.Accessor.GetConnection("FM"));
+            Assert.That(async () => await _h.Accessor.ExecuteAsync("FM", "truncate table \"Customer\"", new()), Throws.InstanceOf<FileMakerException>());
+        }
+
+        [Test]
+        public async Task 保存した定義のファイルから答える()
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "fm-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                await FileMakerMetadataFile.UpdateAsync(_h.Connection, directory);
+                _h.Fake.Requests.Clear();
+                var accessor = new FileMakerDbAccessor(_h.Inner, new[] { _h.Connection }, directory);
+                var customer = (await accessor.GetCustomTableDefinitionsAsync("FM", "Customer"))!;
+                Assert.That(customer.Columns.Select(e => e.Name), Does.Contain("CreditLimit"));
+                Assert.That(async () => await accessor.GetCustomTableDefinitionsAsync("FM", "Nothing"), Throws.InstanceOf<FileMakerException>().With.Message.Contains("Update the FileMaker metadata"));
+                Assert.That(_h.Fake.Requests, Is.Empty);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        // ---------------------------------------------------------------- 読んだ値の解釈
+
+        static object? ReadValue(FileMakerColumnKind kind, string json)
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            return FileMakerDbAccessor.ConvertResult("T", new FileMakerColumnDefinition { Name = "F", Kind = kind }, document.RootElement);
+        }
+
+        [Test]
+        public void 決まった書式の値を読む()
+        {
+            Assert.That(ReadValue(FileMakerColumnKind.Number, "1234.5"), Is.EqualTo(1234.5m));
+            Assert.That(ReadValue(FileMakerColumnKind.Number, "\"-1234.5\""), Is.EqualTo(-1234.5m));
+            Assert.That(ReadValue(FileMakerColumnKind.Number, "\"1.5E+3\""), Is.EqualTo(1500m));
+            Assert.That(ReadValue(FileMakerColumnKind.Date, "\"2026-01-02\""), Is.EqualTo(new DateOnly(2026, 1, 2)));
+            Assert.That(ReadValue(FileMakerColumnKind.Time, "\"09:05:07\""), Is.EqualTo(new TimeOnly(9, 5, 7)));
+            Assert.That(ReadValue(FileMakerColumnKind.Time, "\"09:05:07.1234567\""), Is.EqualTo(new TimeOnly(9, 5, 7).Add(TimeSpan.FromTicks(1234567))));
+            Assert.That(ReadValue(FileMakerColumnKind.DateTime, "\"2026-03-04T05:06:07Z\""), Is.EqualTo(new DateTime(2026, 3, 4, 5, 6, 7)));
+            Assert.That(ReadValue(FileMakerColumnKind.DateTime, "\"2026-03-04T05:06:07\""), Is.EqualTo(new DateTime(2026, 3, 4, 5, 6, 7)));
+            //時差は捨てて壁時計の値・小数秒は保つ
+            Assert.That(ReadValue(FileMakerColumnKind.DateTime, "\"2026-03-04T05:06:07.25+09:00\""), Is.EqualTo(new DateTime(2026, 3, 4, 5, 6, 7, 250)));
+            Assert.That(ReadValue(FileMakerColumnKind.DateTime, "\"2026-03-04T05:06:07.5-05:00\""), Is.EqualTo(new DateTime(2026, 3, 4, 5, 6, 7, 500)));
+            Assert.That(ReadValue(FileMakerColumnKind.String, "\"abc\""), Is.EqualTo("abc"));
+            //null と空文字は null
+            foreach (var kind in Enum.GetValues<FileMakerColumnKind>())
+            {
+                Assert.That(ReadValue(kind, "null"), Is.Null);
+                Assert.That(ReadValue(kind, "\"\""), Is.Null);
+            }
+        }
+
+        [TestCase("Number", "\"1,234\"")]
+        [TestCase("Number", "\" 12\"")]
+        [TestCase("Number", "\"12 \"")]
+        [TestCase("Number", "\"１２\"")]
+        [TestCase("Number", "\"abc\"")]
+        [TestCase("Number", "\"1e30\"")]
+        [TestCase("Number", "1e30")]
+        [TestCase("Number", "true")]
+        [TestCase("Date", "\"01/02/2026\"")]
+        [TestCase("Date", "\"2026/01/02\"")]
+        [TestCase("Date", "\"2026-01-02T00:00:00Z\"")]
+        [TestCase("Date", "\"2026-02-30\"")]
+        [TestCase("Date", "20260102")]
+        [TestCase("Time", "\"9:30 PM\"")]
+        [TestCase("Time", "\"25:00:00\"")]
+        [TestCase("Time", "\"09:30\"")]
+        [TestCase("Time", "\"09:30:00.12345678\"")]
+        [TestCase("DateTime", "\"01/02/2026 03:04:05\"")]
+        [TestCase("DateTime", "\"2026-03-04 05:06:07\"")]
+        [TestCase("DateTime", "\"2026-03-04\"")]
+        [TestCase("DateTime", "\"2026-03-04T05:06:07+0900\"")]
+        [TestCase("String", "{\"a\":1}")]
+        [TestCase("String", "[1]")]
+        public void 決まった書式でない値はFileMakerException(string kind, string json)
+        {
+            var e = Assert.Throws<FileMakerException>(() => ReadValue(Enum.Parse<FileMakerColumnKind>(kind), json))!;
+            Assert.That(e.Message, Does.Contain("table 'T'").And.Contain("field 'F'"));
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.Unknown));
+        }
+
+        [Test]
+        public void 読めない値のメッセージの値は長ければ切る()
+        {
+            var e = Assert.Throws<FileMakerException>(() => ReadValue(FileMakerColumnKind.Date, "\"" + new string('x', 500) + "\""))!;
+            Assert.That(e.Message, Does.Contain(new string('x', 100) + "...").And.Not.Contain(new string('x', 101)));
+        }
+
+        [Test]
+        public void 一覧に読めない値があればFileMakerException()
+        {
+            _h.Fake.Rows["Customer"] = new() { new JsonObject { ["CustomerID"] = "C1", ["Name"] = "A", ["StartDate"] = "01/02/2026" } };
+
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.IO.GetListAsync(new SearchCondition("Customer"), 0))!;
+
+            Assert.That(e.Message, Does.Contain("table 'Customer'").And.Contain("field 'StartDate'").And.Contain("01/02/2026"));
+        }
+
+        [Test]
+        public async Task 小数秒を落とさずに読んで書く()
+        {
+            _h.Fake.Rows["Customer"] = new() { new JsonObject { ["CustomerID"] = "C1", ["Name"] = "A", ["LastModified"] = "2026-03-04T05:06:07.25Z", ["OpenTime"] = "09:30:00.5" } };
+            var row = (await _h.IO.GetListAsync(new SearchCondition("Customer"), 0)).Items.Single();
+            Assert.That(((DateTimeFieldData)row.Fields["LastModified"]).Value, Is.EqualTo(new DateTime(2026, 3, 4, 5, 6, 7, 250)));
+            Assert.That(((TimeFieldData)row.Fields["OpenTime"]).Value, Is.EqualTo(new TimeOnly(9, 30, 0, 500)));
+
+            var data = new ModuleData { Name = "Customer" };
+            data.Fields["Id"] = new IdFieldData { Value = "C1" };
+            data.Fields["LastModified"] = new DateTimeFieldData { Value = new DateTime(2026, 3, 4, 5, 6, 7, 125) };
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Id = "C1", Update = new() { data } } });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            Assert.That(_h.Fake.WriteRequests.Single().Json!["LastModified"]!.GetValue<string>(), Is.EqualTo("2026-03-04T05:06:07.125Z"));
+        }
+
+        [Test]
+        public async Task 楽観ロックは小数秒つきの値で確かめる()
+        {
+            _h.Fake.Rows["Customer"] = new() { new JsonObject { ["CustomerID"] = "C1", ["Name"] = "A", ["LastModified"] = "2026-03-04T05:06:07.25Z" } };
+            var row = (await _h.IO.GetListAsync(new SearchCondition("CustomerLocked"), 0)).Items.Single();
+            var data = new ModuleData { Name = "CustomerLocked" };
+            data.Fields["Id"] = new IdFieldData { Value = "C1" };
+            data.Fields["Name"] = new TextFieldData { Value = "B" };
+            data.Fields[SystemFieldNames.OptimisticLocking] = row.Fields[SystemFieldNames.OptimisticLocking];
+            _h.Fake.Requests.Clear();
+
+            await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerLocked", Id = "C1", Update = new() { data } } });
+
+            var check = _h.Fake.ReadRequests.First(e => e.IsCount);
+            Assert.That(check.Query("$filter"), Does.Contain("LastModified eq 2026-03-04T05:06:07.25Z"));
+        }
+
+        [Test]
+        public void 追加で返ったキーが読めなければ結果不明()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => FakeFileMaker.Status(HttpStatusCode.Created, """{"CountryID":"abc","CountryName":"X"}"""));
+
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Accessor.InsertAsync("FM", "insert into \"Country\"(\"CountryName\") values(@p0) returning \"CountryID\"", new() { ["@p0"] = "X" }))!;
+
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.InnerException, Is.InstanceOf<FileMakerException>());
+        }
+
+        // ---------------------------------------------------------------- 調査の回答を反映したところ (Docs/05)
+
+        [Test]
+        public async Task 主キーの無い表はselect_starでもROWIDをselectに書く()
+        {
+            _h.Fake.Rows["Log"] = new() { new JsonObject { ["ROWID"] = 5, ["Message"] = "hello" } };
+            var rows = await _h.Accessor.QueryAsync("FM", "select * from \"Log\" where \"ROWID\" = @p0", new() { ["@p0"] = new ParamAndRawDbTypeName { Value = 5m, RawDbTypeName = "numeric" } });
+            Assert.That(rows.Single()["ROWID"], Is.EqualTo(5m));
+            Assert.That(_h.ListRequests("Log").Single().Query("$select"), Is.EqualTo("ROWID,Message"));
+
+            //ROWID の列が無い表は $select を付けない
+            await _h.Accessor.QueryAsync("FM", "select * from \"Region\"", new());
+            Assert.That(_h.ListRequests("Region").Single().Query("$select"), Is.Null);
+        }
+
+        [Test]
+        public async Task 件数はcountのパスで読み楽観ロック前の確認も同じ()
+        {
+            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 3).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x")).ToList();
+            var rows = await _h.Accessor.QueryAsync("FM", "select count(*) from \"Customer\" where \"Name\" = @p0", new() { ["@p0"] = new ParamAndRawDbTypeName { Value = "x", RawDbTypeName = "varchar" } });
+            Assert.That(rows.Single()["count"], Is.EqualTo(3L));
+            var count = _h.Fake.ReadRequests.Single();
+            Assert.That(count.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer/$count"));
+            Assert.That(count.Query("$filter"), Is.EqualTo("Name eq 'x'"));
+            Assert.That(count.Header("Accept"), Does.Contain("text/plain"));
+        }
+
+        [Test]
+        public async Task 一覧の行の注釈は列にしない()
+        {
+            _h.Fake.Override(e => e.Table == "Customer" && !e.IsCount, _ => FakeFileMaker.Status(HttpStatusCode.OK,
+                """{"@context":"x","value":[{"@id":"Customer('C1')","@editLink":"Customer('C1')","@etag":"W/1","CustomerID":"C1","Name":"A"}]}"""));
+            var rows = await _h.Accessor.QueryAsync("FM", "select * from \"Customer\"", new());
+            Assert.That(rows.Single().Keys.Where(e => e.StartsWith("@")), Is.Empty);
+            Assert.That(rows.Single()["Name"], Is.EqualTo("A"));
+        }
+
+        [Test]
+        public void 数字はdoubleを経由せずに読む()
+        {
+            //double を経由すると 17 桁目以降が変わる
+            Assert.That(ReadValue(FileMakerColumnKind.Number, "12345678901234567.123456789"), Is.EqualTo(12345678901234567.123456789m));
+            Assert.That(ReadValue(FileMakerColumnKind.Number, "0.1"), Is.EqualTo(0.1m));
+            Assert.That(ReadValue(FileMakerColumnKind.Number, "-1234.5"), Is.EqualTo(-1234.5m));
+            //文字の列に数値が来たら書かれたまま
+            Assert.That(ReadValue(FileMakerColumnKind.String, "12345678901234567.123456789"), Is.EqualTo("12345678901234567.123456789"));
+        }
+
+        [Test]
+        public async Task 追加ではnullの列を送らない()
+        {
+            var add = new ModuleData { Name = "Customer" };
+            add.Fields["Name"] = new TextFieldData { Value = null };
+            add.Fields["CreditLimit"] = new NumberFieldData { Value = null };
+            add.Fields["StartDate"] = new DateFieldData { Value = null };
+            add.Fields["Region"] = new LinkFieldData { Value = "R1" };
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Add = new() { add } } });
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            Assert.That(_h.Fake.WriteRequests.Single().Body, Is.EqualTo("""{"RegionCode":"R1"}"""));
+        }
+
+        static HttpResponseMessage Created(HttpStatusCode status, string? body, string? location)
+        {
+            var response = body == null ? new HttpResponseMessage(status) : FakeFileMaker.Status(status, body);
+            if (location != null) response.Headers.TryAddWithoutValidation("Location", location);
+            return response;
+        }
+
+        [Test]
+        public async Task 主キーの無い表の追加は本文にROWIDが無ければLocationで読む()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Post, r => Created(HttpStatusCode.Created, r.Body, FakeFileMaker.DatabaseUrl + "/Log(ROWID=7)"));
+            _h.Fake.Override(e => e.Method == HttpMethod.Get && e.Resource == "Log(ROWID=7)", _ => FakeFileMaker.Status(HttpStatusCode.OK, """{"ROWID":7}"""));
+
+            var id = await _h.Accessor.InsertAsync("FM", "insert into \"Log\"(\"Message\") values(@p0) returning \"ROWID\"", new() { ["@p0"] = "hi" });
+
+            Assert.That(id, Is.EqualTo("7"));
+            var reads = _h.Fake.ReadRequests;
+            Assert.That(reads.Single().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Log(ROWID=7)?$select=ROWID"));
+            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public async Task 追加の204はLocationでキーを読む()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => Created(HttpStatusCode.NoContent, null, FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)"));
+            _h.Fake.Override(e => e.Method == HttpMethod.Get && !e.IsMetadata, _ => FakeFileMaker.Status(HttpStatusCode.OK, """{"@context":"x","CustomerID":"C-200"}"""));
+            var tempId = IdFieldData.NewId();
+            var add = new ModuleData { Name = "Customer" };
+            add.Fields["Id"] = tempId;
+            add.Fields["Name"] = new TextFieldData { Value = "New" };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Id = tempId.Value!, Add = new() { add } } });
+
+            Assert.That(results.Single().ExceptionMessage, Is.Empty);
+            Assert.That(results.Single().DestinationId, Is.EqualTo("C-200"));
+            Assert.That(_h.Fake.ReadRequests.Single().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)?$select=CustomerID"));
+        }
+
+        [TestCase("https://evil.example.net/fmi/odata/v4/Sales/Customer(ROWID=11)")]
+        [TestCase("https://fms.example.com/fmi/odata/v4/Other/Customer(ROWID=11)")]
+        [TestCase(null)]
+        public void 追加でキーが読めずLocationも使えなければ結果不明で再送しない(string? location)
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => Created(HttpStatusCode.NoContent, null, location));
+
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Accessor.InsertAsync("FM", "insert into \"Customer\"(\"Name\") values(@p0) returning \"CustomerID\"", new() { ["@p0"] = "X" }))!;
+
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.Message, Does.Contain("created a record"));
+            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
+            Assert.That(_h.Fake.ReadRequests, Is.Empty);
+        }
+
+        [Test]
+        public void 追加のあとLocationの読み直しに失敗しても結果不明で再送しない()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => Created(HttpStatusCode.NoContent, null, FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)"));
+            _h.Fake.Override(e => e.Method == HttpMethod.Get && !e.IsMetadata, _ => FakeFileMaker.Error(HttpStatusCode.NotFound, "-1023", "Record is missing"));
+
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Accessor.InsertAsync("FM", "insert into \"Customer\"(\"Name\") values(@p0) returning \"CustomerID\"", new() { ["@p0"] = "X" }))!;
+
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.InnerException, Is.InstanceOf<FileMakerException>());
+            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public async Task 更新で201が返れば保存の失敗にする()
+        {
+            _h.Fake.Override(e => e.Method == HttpMethod.Patch, _ => FakeFileMaker.Status(HttpStatusCode.Created, """{"CustomerID":"C9"}"""));
+            var update = new ModuleData { Name = "Customer" };
+            update.Fields["Id"] = new IdFieldData { Value = "C9" };
+            update.Fields["Name"] = new TextFieldData { Value = "X" };
+
+            var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Id = "C9", Update = new() { update } } });
+
+            Assert.That(results.Single().ExceptionMessage, Does.Contain("created a new record"));
+        }
+
+        [Test]
+        public void decimalに入らない値を書けばFileMakerException()
+        {
+            Assert.That(async () => await _h.Accessor.ExecuteAsync("FM", "update \"Customer\" set \"CreditLimit\"=@p0 where \"CustomerID\"=@pid0", new() { ["@p0"] = 1e300, ["@pid0"] = "C1" }),
+                Throws.InstanceOf<FileMakerException>());
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+    }
+}

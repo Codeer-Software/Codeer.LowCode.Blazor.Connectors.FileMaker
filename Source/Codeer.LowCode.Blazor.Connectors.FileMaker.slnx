@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/Example/">
+    <Project Path="Example/LowCodeApp.Client.Shared/LowCodeApp.Client.Shared.csproj" />
+    <Project Path="Example/LowCodeApp.Client/LowCodeApp.Client.csproj" />
+    <Project Path="Example/LowCodeApp.Designer/LowCodeApp.Designer.csproj" />
+    <Project Path="Example/LowCodeApp.Server/LowCodeApp.Server.csproj" />
+  </Folder>
+  <Project Path="Codeer.LowCode.Blazor.Connectors.FileMaker.Designer/Codeer.LowCode.Blazor.Connectors.FileMaker.Designer.csproj" />
+  <Project Path="Codeer.LowCode.Blazor.Connectors.FileMaker.Server/Codeer.LowCode.Blazor.Connectors.FileMaker.Server.csproj" />
+  <Project Path="Codeer.LowCode.Blazor.Connectors.FileMaker.Test/Codeer.LowCode.Blazor.Connectors.FileMaker.Test.csproj" />
+  <Project Path="FileMaker.Mock/FileMaker.Mock.csproj" />
+</Solution>

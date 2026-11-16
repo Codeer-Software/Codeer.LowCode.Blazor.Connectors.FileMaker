@@ -1,0 +1,1167 @@
+using Microsoft.Data.Sqlite;
+using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Xml;
+
+namespace FileMaker.Mock
+{
+    /// <summary>
+    /// FileMaker Server の OData API のモック。表の定義・データ (SQLite のインメモリ接続 1 つ)・設定・受けた要求の記録・仕込んだ障害を持つ。
+    /// HTTP への結び付けは <see cref="MockFileMakerEndpoints.MapMockFileMaker"/>。インスタンスごとに独立している (テストごとに作る)。
+    /// </summary>
+    public sealed partial class MockFileMaker : IDisposable
+    {
+        /// <summary>OData API のパス。</summary>
+        public const string BasePath = "/fmi/odata/v4";
+
+        readonly object _lock = new();
+        readonly SqliteConnection _db;
+        readonly List<MockTable> _tables;
+        readonly Dictionary<MockTable, long> _lastSerial = new();
+        readonly List<MockRecordedRequest> _requests = new();
+        readonly List<Fault> _faults = new();
+
+        static readonly JsonWriterOptions WriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+        /// <summary>ファイル名 (URL の {db})。大文字・小文字は区別しない。</summary>
+        public string Database { get; set; }
+
+        /// <summary>Basic 認証のアカウント名 (大文字・小文字は区別しない)。</summary>
+        public string User { get; set; }
+
+        /// <summary>Basic 認証のパスワード (大文字・小文字を区別する)。</summary>
+        public string Password { get; set; }
+
+        /// <summary>連携用のアカウントの権限セットの名前 (アカウントを返すスクリプトが返す。既定 [Full Access])。</summary>
+        public string PrivilegeSet { get; set; }
+
+        /// <summary>連携用のアカウントのほかに認証を通すアカウント (ログインの確かめ用)。どのアカウントでも同じことができる (権限による違いは作っていない)。</summary>
+        public List<MockAccount> Accounts { get; }
+
+        /// <summary>値一覧 (システム表 FileMaker_ValueLists / FileMaker_ValueList_&lt;名前&gt; で返す)。</summary>
+        public List<MockValueList> ValueLists { get; }
+
+        /// <summary>値一覧のシステム表を返すか (false なら 404。値一覧を公開しない版の確かめ用)。既定 true。</summary>
+        public bool PublishValueLists { get; set; } = true;
+
+        /// <summary>スクリプト (POST {db}/Script.{名前})。</summary>
+        public List<MockScript> Scripts { get; }
+
+        /// <summary>1 回の応答の行数の上限。超える分は @odata.nextLink で返す (既定 10000)。</summary>
+        public int MaxPageSize { get; set; }
+
+        /// <summary>表の定義 (mock-data.json の順)。</summary>
+        public IReadOnlyList<MockTable> Tables => _tables;
+
+        MockFileMaker(MockDefinition definition)
+        {
+            Database = definition.Database;
+            User = definition.User;
+            Password = definition.Password;
+            PrivilegeSet = definition.PrivilegeSet;
+            Accounts = definition.Accounts;
+            ValueLists = definition.ValueLists;
+            Scripts = definition.Scripts;
+            MaxPageSize = definition.MaxPageSize;
+            _tables = definition.Tables;
+            _db = new SqliteConnection("Data Source=:memory:");
+            _db.Open();
+            try
+            {
+                CreateTables();
+                LoadRows(definition.Rows);
+            }
+            catch
+            {
+                _db.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>mock-data.json の形の JSON から作る。誤りがあれば InvalidDataException。</summary>
+        public static MockFileMaker FromJson(string json)
+        {
+            using var document = JsonDocument.Parse(json, MockValues.JsonOptions);
+            return new MockFileMaker(MockDefinition.Read(document.RootElement));
+        }
+
+        /// <summary>mock-data.json の形のファイルから作る。</summary>
+        public static MockFileMaker FromFile(string path) => FromJson(File.ReadAllText(path));
+
+        /// <summary>mock-data.json の形のオブジェクト (匿名型・Dictionary など。JSON にシリアライズして読む) から作る。</summary>
+        public static MockFileMaker FromObject(object data) => FromJson(JsonSerializer.Serialize(data));
+
+        public void Dispose() => _db.Dispose();
+
+        MockTable? FindTable(string name) => _tables.FirstOrDefault(e => e.Name == name);
+
+        /// <summary>名前で表を探す (大文字・小文字を区別する)。無ければ ArgumentException。</summary>
+        public MockTable GetTable(string name) => FindTable(name) ?? throw new ArgumentException($"The table '{name}' does not exist.", nameof(name));
+
+        // ---------------------------------------------------------------- 表とデータ
+
+        void CreateTables()
+        {
+            foreach (var table in _tables)
+            {
+                var columns = new List<string> { $"{MockField.RowIdColumn} INTEGER PRIMARY KEY AUTOINCREMENT", $"{MockField.RowModIdColumn} INTEGER NOT NULL DEFAULT 0" };
+                foreach (var field in table.Fields)
+                {
+                    var affinity = field.Type == MockFieldType.Number ? "NUMERIC" : "TEXT";
+                    columns.Add(field.Calculation != null
+                        ? $"{MockODataQuery.Quote(field.Name)} {affinity} GENERATED ALWAYS AS ({field.Calculation}) VIRTUAL"
+                        : $"{MockODataQuery.Quote(field.Name)} {affinity}{(field.Unique ? " UNIQUE" : string.Empty)}");
+                }
+                try
+                {
+                    Execute($"create table {MockODataQuery.Quote(table.Name)} ({string.Join(", ", columns)})");
+                }
+                catch (SqliteException e)
+                {
+                    throw new InvalidDataException($"mock data: 表 '{table.Name}' を作れません (計算式の誤りなど): {e.Message}");
+                }
+            }
+        }
+
+        void LoadRows(List<(MockTable Table, JsonElement Row)> rows)
+        {
+            //シリアルは書いてある値のいちばん大きいものの次から振る
+            foreach (var (table, row) in rows)
+            {
+                if (table.AutoKey == MockAutoKey.Serial && row.ValueKind == JsonValueKind.Object && row.TryGetProperty(table.Key.Name, out var v) &&
+                    v.ValueKind == JsonValueKind.Number && v.TryGetDecimal(out var d))
+                    _lastSerial[table] = Math.Max(_lastSerial.GetValueOrDefault(table), (long)decimal.Floor(d));
+            }
+            var index = new Dictionary<MockTable, int>();
+            foreach (var (table, row) in rows)
+            {
+                var n = index[table] = index.GetValueOrDefault(table) + 1;
+                string Where() => $"表 '{table.Name}' の {n} 行目";
+                if (row.ValueKind != JsonValueKind.Object) throw new InvalidDataException($"mock data: {Where()} はオブジェクトにしてください。");
+                var values = new List<(MockField, object?)>();
+                foreach (var property in row.EnumerateObject())
+                {
+                    var field = table.FindField(property.Name);
+                    if (field == null || field.IsComputed) throw new InvalidDataException($"mock data: {Where()}: '{property.Name}' は書けるフィールドではありません。");
+                    var value = MockValues.FromJson(field, property.Value, out var error);
+                    if (error != null) throw new InvalidDataException($"mock data: {Where()}: {error}");
+                    values.Add((field, value));
+                }
+                try
+                {
+                    InsertCore(table, values);
+                }
+                catch (MockWriteException e)
+                {
+                    throw new InvalidDataException($"mock data: {Where()} を入れられません: {e.Message}");
+                }
+            }
+        }
+
+        void Execute(string sql)
+        {
+            using var command = _db.CreateCommand();
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+
+        /// <summary>書き込みの失敗 (400)。</summary>
+        sealed class MockWriteException : Exception
+        {
+            public MockWriteException(string code, string message) : base(message) => Code = code;
+            public string Code { get; }
+        }
+
+        static MockWriteException UniqueError(MockTable table, SqliteException e)
+        {
+            //SQLite の文言 "UNIQUE constraint failed: 表.フィールド" からフィールドを探す
+            var field = table.Fields.FirstOrDefault(f => e.Message.Contains($"{table.Name}.{f.Name}'", StringComparison.Ordinal) ||
+                e.Message.EndsWith($"{table.Name}.{f.Name}", StringComparison.Ordinal));
+            return new MockWriteException("504", $"The value of field '{field?.Name ?? "?"}' is not unique.");
+        }
+
+        static MockWriteException RequiredError(MockField field) => new("509", $"Field '{field.Name}' requires a valid value.");
+
+        /// <summary>行を足す。主キーの自動入力・必須・一意を確かめる。戻り値は ROWID。</summary>
+        long InsertCore(MockTable table, List<(MockField Field, object? Value)> values)
+        {
+            var map = new Dictionary<MockField, object?>();
+            foreach (var (field, value) in values) map[field] = value;
+            if (table.AutoKey != MockAutoKey.None && map.GetValueOrDefault(table.Key) == null)
+            {
+                if (table.AutoKey == MockAutoKey.Serial)
+                {
+                    var next = _lastSerial.GetValueOrDefault(table) + 1;
+                    _lastSerial[table] = next;
+                    map[table.Key] = next;
+                }
+                else
+                {
+                    map[table.Key] = Guid.NewGuid().ToString("D").ToUpperInvariant();
+                }
+            }
+            else if (table.AutoKey == MockAutoKey.Serial)
+            {
+                BumpSerial(table, map.GetValueOrDefault(table.Key));
+            }
+            var missing = table.Fields.FirstOrDefault(f => f.Required && map.GetValueOrDefault(f) == null);
+            if (missing != null) throw RequiredError(missing);
+
+            using var command = _db.CreateCommand();
+            var given = map.Where(e => e.Value != null).ToList();
+            for (var i = 0; i < given.Count; i++) command.Parameters.AddWithValue("@v" + i, given[i].Value);
+            command.CommandText = given.Count == 0
+                ? $"insert into {MockODataQuery.Quote(table.Name)} default values; select last_insert_rowid();"
+                : $"insert into {MockODataQuery.Quote(table.Name)} ({string.Join(", ", given.Select(e => MockODataQuery.Quote(e.Key.Column)))}) " +
+                  $"values ({string.Join(", ", given.Select((_, i) => "@v" + i))}); select last_insert_rowid();";
+            try
+            {
+                return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+            }
+            catch (SqliteException e) when (e.SqliteErrorCode == 19)
+            {
+                throw UniqueError(table, e);
+            }
+        }
+
+        void BumpSerial(MockTable table, object? value)
+        {
+            var n = value switch { long l => l, double d => (long)Math.Floor(d), _ => (long?)null };
+            if (n != null) _lastSerial[table] = Math.Max(_lastSerial.GetValueOrDefault(table), n.Value);
+        }
+
+        /// <summary>行を更新する (送られたフィールドだけ)。</summary>
+        void UpdateCore(MockTable table, long rowId, List<(MockField Field, object? Value)> values)
+        {
+            var required = values.FirstOrDefault(e => e.Field.Required && e.Value == null);
+            if (required.Field != null) throw RequiredError(required.Field);
+            if (values.Count == 0) return;
+            using var command = _db.CreateCommand();
+            command.CommandText = $"update {MockODataQuery.Quote(table.Name)} set {string.Join(", ", values.Select((e, i) => $"{MockODataQuery.Quote(e.Field.Column)} = @v{i}"))}, " +
+                $"{MockField.RowModIdColumn} = {MockField.RowModIdColumn} + 1 where {MockField.RowIdColumn} = @rowid";
+            for (var i = 0; i < values.Count; i++) command.Parameters.AddWithValue("@v" + i, values[i].Value ?? DBNull.Value);
+            command.Parameters.AddWithValue("@rowid", rowId);
+            try
+            {
+                command.ExecuteNonQuery();
+            }
+            catch (SqliteException e) when (e.SqliteErrorCode == 19)
+            {
+                throw UniqueError(table, e);
+            }
+            if (table.AutoKey == MockAutoKey.Serial)
+            {
+                var key = values.FirstOrDefault(e => e.Field == table.Key);
+                if (key.Field != null) BumpSerial(table, key.Value);
+            }
+        }
+
+        static string SelectList(IEnumerable<MockField> fields) => string.Join(", ", fields.Select(e => MockODataQuery.Quote(e.Column)));
+
+        static List<object?[]> ReadRows(SqliteCommand command, int count)
+        {
+            var rows = new List<object?[]>();
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var row = new object?[count];
+                for (var i = 0; i < count; i++) row[i] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                rows.Add(row);
+            }
+            return rows;
+        }
+
+        object?[]? ReadRow(MockTable table, long rowId, List<MockField> fields)
+        {
+            using var command = _db.CreateCommand();
+            command.CommandText = $"select {SelectList(fields)} from {MockODataQuery.Quote(table.Name)} where {MockField.RowIdColumn} = @rowid";
+            command.Parameters.AddWithValue("@rowid", rowId);
+            return ReadRows(command, fields.Count).FirstOrDefault();
+        }
+
+        long? FindRowId(MockTable table, object key) => FindRowId(table, table.Key, key);
+
+        long? FindRowId(MockTable table, MockField keyField, object key)
+        {
+            using var command = _db.CreateCommand();
+            command.CommandText = $"select {MockField.RowIdColumn} from {MockODataQuery.Quote(table.Name)} where {MockODataQuery.Quote(keyField.Column)} = @key";
+            command.Parameters.AddWithValue("@key", key);
+            var result = command.ExecuteScalar();
+            return result == null ? null : Convert.ToInt64(result, CultureInfo.InvariantCulture);
+        }
+
+        // ---------------------------------------------------------------- テストから直接使う口
+
+        static List<MockField> AllFields(MockTable table)
+        {
+            var fields = new List<MockField> { table.RowId, table.RowModId };
+            fields.AddRange(table.Fields);
+            return fields;
+        }
+
+        static IReadOnlyDictionary<string, object?> ToDictionary(List<MockField> fields, object?[] row)
+        {
+            var dictionary = new Dictionary<string, object?>(StringComparer.Ordinal);
+            for (var i = 0; i < fields.Count; i++) dictionary[fields[i].Name] = MockValues.ToClr(fields[i], row[i]);
+            return dictionary;
+        }
+
+        /// <summary>
+        /// 表の全部の行 (作った順)。値は string / decimal / DateOnly / TimeOnly / DateTime (壁時計) / null。どの表も "ROWID" と "ROWMODID" (long) を含む。
+        /// </summary>
+        public IReadOnlyList<IReadOnlyDictionary<string, object?>> GetRows(string table)
+        {
+            var t = GetTable(table);
+            var fields = AllFields(t);
+            lock (_lock)
+            {
+                using var command = _db.CreateCommand();
+                command.CommandText = $"select {SelectList(fields)} from {MockODataQuery.Quote(t.Name)} order by {MockField.RowIdColumn}";
+                return ReadRows(command, fields.Count).Select(row => ToDictionary(fields, row)).ToList();
+            }
+        }
+
+        /// <summary>主キー (主キーの無い表は ROWID) で 1 行。無ければ null。</summary>
+        public IReadOnlyDictionary<string, object?>? GetRow(string table, object key)
+        {
+            var t = GetTable(table);
+            var value = MockValues.FromClr(t.Key, key, out var error);
+            if (error != null || value == null) throw new ArgumentException(error ?? "The key must not be null.", nameof(key));
+            var fields = AllFields(t);
+            lock (_lock)
+            {
+                var rowId = FindRowId(t, value);
+                var row = rowId == null ? null : ReadRow(t, rowId.Value, fields);
+                return row == null ? null : ToDictionary(fields, row);
+            }
+        }
+
+        /// <summary>
+        /// 行を 1 つ足す (POST と同じ検証・自動入力)。値は .NET の値 (string / 数値 / bool (1/0) / DateOnly / TimeOnly / DateTime / DateTimeOffset / null) か、
+        /// 要求と同じ書き方の文字列。戻り値は主キーの値 (主キーの無い表は ROWID)。足せなければ InvalidOperationException。
+        /// </summary>
+        public object AddRow(string table, IReadOnlyDictionary<string, object?> values)
+        {
+            var t = GetTable(table);
+            var list = new List<(MockField, object?)>();
+            foreach (var (name, value) in values)
+            {
+                var field = t.FindField(name);
+                if (field == null || field.IsComputed) throw new InvalidOperationException($"'{name}' is not a writable field of table '{t.Name}'.");
+                var v = MockValues.FromClr(field, value, out var error);
+                if (error != null) throw new InvalidOperationException(error);
+                list.Add((field, v));
+            }
+            lock (_lock)
+            {
+                try
+                {
+                    var rowId = InsertCore(t, list);
+                    var key = ReadRow(t, rowId, new List<MockField> { t.Key })![0];
+                    return MockValues.ToClr(t.Key, key)!;
+                }
+                catch (MockWriteException e)
+                {
+                    throw new InvalidOperationException(e.Message);
+                }
+            }
+        }
+
+        /// <summary>表の行を全部消す。</summary>
+        public void ClearRows(string table)
+        {
+            var t = GetTable(table);
+            lock (_lock) Execute($"delete from {MockODataQuery.Quote(t.Name)}");
+        }
+
+        // ---------------------------------------------------------------- 要求の記録
+
+        /// <summary>受けた要求 (古い順。認証に失敗した要求・障害を仕込んだ要求も含む)。</summary>
+        public IReadOnlyList<MockRecordedRequest> Requests
+        {
+            get
+            {
+                lock (_lock) return _requests.ToList();
+            }
+        }
+
+        /// <summary>要求の記録を消す。</summary>
+        public void ClearRequests()
+        {
+            lock (_lock) _requests.Clear();
+        }
+
+        void Record(MockRequest request)
+        {
+            var query = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (key, value) in request.Query) query[key] = value;
+            lock (_lock)
+            {
+                _requests.Add(new MockRecordedRequest
+                {
+                    Method = request.Method,
+                    PathAndQuery = request.PathAndQuery,
+                    Segments = request.Segments,
+                    Query = query,
+                    Body = string.IsNullOrEmpty(request.Body) ? null : request.Body,
+                    Prefer = request.Prefer,
+                    IfMatch = request.IfMatch,
+                });
+            }
+        }
+
+        // ---------------------------------------------------------------- 障害を仕込む口
+
+        enum FaultTiming { Delay, Before, AfterWrite }
+
+        sealed class Fault
+        {
+            public FaultTiming Timing { get; init; }
+            public string? Method { get; init; }
+            public int Remaining { get; set; }
+            public int Status { get; init; }
+            public bool Disconnect { get; init; }
+            public TimeSpan Delay { get; init; }
+            public string? Code { get; init; }
+            public string? Message { get; init; }
+        }
+
+        void AddFault(Fault fault)
+        {
+            if (fault.Remaining < 1) throw new ArgumentOutOfRangeException("count", "count must be 1 or more.");
+            lock (_lock) _faults.Add(fault);
+        }
+
+        Fault? TakeFault(FaultTiming timing, string method)
+        {
+            lock (_lock)
+            {
+                var fault = _faults.FirstOrDefault(e => e.Timing == timing && e.Remaining > 0 &&
+                    (e.Method == null || string.Equals(e.Method, method, StringComparison.OrdinalIgnoreCase)));
+                if (fault == null) return null;
+                if (--fault.Remaining == 0) _faults.Remove(fault);
+                return fault;
+            }
+        }
+
+        /// <summary>次の count 回の要求 (method を指定すればそのメソッドだけ) に、何も実行せずに status のエラーを返す。</summary>
+        public void FailNext(int status, int count = 1, string? method = null, string? code = null, string? message = null)
+            => AddFault(new Fault { Timing = FaultTiming.Before, Status = status, Remaining = count, Method = method, Code = code, Message = message });
+
+        /// <summary>次の count 回の要求に、何も実行せずに接続を切る。</summary>
+        public void DisconnectNext(int count = 1, string? method = null)
+            => AddFault(new Fault { Timing = FaultTiming.Before, Disconnect = true, Remaining = count, Method = method });
+
+        /// <summary>次の count 回の要求を、delay だけ待ってから処理する (タイムアウトの確かめ用)。</summary>
+        public void DelayNext(TimeSpan delay, int count = 1, string? method = null)
+            => AddFault(new Fault { Timing = FaultTiming.Delay, Delay = delay, Remaining = count, Method = method });
+
+        /// <summary>次の count 回の書き込み (POST / PATCH / DELETE のうち成功したもの) を、実行したうえで status のエラーにする。</summary>
+        public void FailAfterWrite(int status = 500, int count = 1, string? method = null)
+            => AddFault(new Fault { Timing = FaultTiming.AfterWrite, Status = status, Remaining = count, Method = method });
+
+        /// <summary>次の count 回の書き込み (成功したもの) を、実行したうえで接続を切る。</summary>
+        public void DisconnectAfterWrite(int count = 1, string? method = null)
+            => AddFault(new Fault { Timing = FaultTiming.AfterWrite, Disconnect = true, Remaining = count, Method = method });
+
+        /// <summary>仕込んだ障害を全部取り消す。</summary>
+        public void ClearFaults()
+        {
+            lock (_lock) _faults.Clear();
+        }
+
+        static MockResponse FaultResponse(Fault fault)
+            => fault.Disconnect ? new MockResponse { Abort = true }
+                : Error(fault.Status, fault.Code ?? "-1", fault.Message ?? $"Injected fault (HTTP {fault.Status.ToString(CultureInfo.InvariantCulture)}).");
+
+        // ---------------------------------------------------------------- 応答
+
+        /// <summary>FileMaker の形のエラー {"error":{"code","message"}}。</summary>
+        public static MockResponse Error(int status, string code, string message)
+            => Json(status, w =>
+            {
+                w.WriteStartObject();
+                w.WriteStartObject("error");
+                w.WriteString("code", code);
+                w.WriteString("message", message);
+                w.WriteEndObject();
+                w.WriteEndObject();
+            });
+
+        static MockResponse Json(int status, Action<Utf8JsonWriter> write)
+        {
+            using var stream = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(stream, WriterOptions)) write(writer);
+            var response = new MockResponse { Status = status, Body = Encoding.UTF8.GetString(stream.ToArray()) };
+            response.Headers["OData-Version"] = "4.0";
+            return response;
+        }
+
+        static MockResponse NoContent()
+        {
+            var response = new MockResponse { Status = 204 };
+            response.Headers["OData-Version"] = "4.0";
+            return response;
+        }
+
+        static void WriteRow(Utf8JsonWriter w, List<MockField> fields, object?[] row)
+        {
+            for (var i = 0; i < fields.Count; i++)
+            {
+                w.WritePropertyName(fields[i].Name);
+                MockValues.WriteJson(w, fields[i], row[i]);
+            }
+        }
+
+        // ---------------------------------------------------------------- 要求の処理
+
+        /// <summary>要求を 1 つ処理する (記録 → 障害 → 認証 → 処理)。</summary>
+        public async Task<MockResponse> HandleAsync(MockRequest request, CancellationToken cancellationToken = default)
+        {
+            Record(request);
+            var delay = TakeFault(FaultTiming.Delay, request.Method);
+            if (delay != null) await Task.Delay(delay.Delay, cancellationToken);
+            var before = TakeFault(FaultTiming.Before, request.Method);
+            if (before != null) return FaultResponse(before);
+
+            var account = Authenticate(request.Authorization);
+            if (account == null)
+            {
+                var unauthorized = Error(401, "212", "Invalid user account and/or password; please try again.");
+                unauthorized.Headers["WWW-Authenticate"] = "Basic realm=\"FileMaker\"";
+                return unauthorized;
+            }
+            try
+            {
+                return Route(request, account);
+            }
+            catch (MockODataException e)
+            {
+                return Error(400, e.Code, e.Message);
+            }
+            catch (MockWriteException e)
+            {
+                return Error(400, e.Code, e.Message);
+            }
+        }
+
+        //認証を通ったアカウント。通らなければ null
+        MockAccount? Authenticate(string? authorization)
+        {
+            const string prefix = "Basic ";
+            if (authorization == null || !authorization.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+            string text;
+            try
+            {
+                text = Encoding.UTF8.GetString(Convert.FromBase64String(authorization[prefix.Length..].Trim()));
+            }
+            catch (FormatException)
+            {
+                return null;
+            }
+            var colon = text.IndexOf(':');
+            if (colon < 0) return null;
+            var (user, password) = (text[..colon], text[(colon + 1)..]);
+            List<MockAccount> accounts;
+            lock (_lock) accounts = Accounts.ToList();
+            accounts.Insert(0, new MockAccount { User = User, Password = Password, PrivilegeSet = PrivilegeSet });
+            return accounts.FirstOrDefault(e => string.Equals(e.User, user, StringComparison.OrdinalIgnoreCase) && e.Password == password);
+        }
+
+        static MockResponse MethodNotAllowed(MockRequest request) => Error(405, "960", $"The method {request.Method} is not allowed for this resource.");
+
+        static MockResponse Unsupported(MockRequest request) => Error(400, "960", $"This mock does not support {request.Method} {request.PathAndQuery}.");
+
+        MockResponse Route(MockRequest request, MockAccount account)
+        {
+            var segments = request.Segments;
+            var method = request.Method.ToUpperInvariant();
+            if (segments.Count == 0) return method == "GET" ? DatabaseList(request) : MethodNotAllowed(request);
+            if (!string.Equals(segments[0], Database, StringComparison.OrdinalIgnoreCase))
+                return Error(404, "802", $"The database '{segments[0]}' is not found.");
+            if (segments.Count == 1) return method == "GET" ? ServiceDocument(request) : MethodNotAllowed(request);
+            if (segments[1] == "$metadata")
+            {
+                if (segments.Count != 2) return Unsupported(request);
+                return method == "GET" ? Metadata() : MethodNotAllowed(request);
+            }
+            if (segments[1].StartsWith('$')) return Unsupported(request);
+            if (segments[1].StartsWith(ScriptPrefix, StringComparison.Ordinal))
+            {
+                if (segments.Count != 2) return Unsupported(request);
+                return method == "POST" ? RunScript(segments[1][ScriptPrefix.Length..], request, account) : MethodNotAllowed(request);
+            }
+            if (FindTable(segments[1]) == null && (segments[1] == ValueListsTable || segments[1].StartsWith(ValueListTablePrefix, StringComparison.Ordinal)))
+            {
+                if (segments.Count != 2) return Unsupported(request);
+                return method == "GET" ? ReadValueListTable(segments[1], request) : MethodNotAllowed(request);
+            }
+
+            var resource = segments[1];
+            string? keyText = null;
+            var paren = resource.IndexOf('(');
+            if (0 <= paren)
+            {
+                if (!resource.EndsWith(')')) return Error(400, "960", $"Invalid resource path '{resource}'.");
+                keyText = resource[(paren + 1)..^1];
+                resource = resource[..paren];
+            }
+            var table = FindTable(resource);
+            if (table == null) return Error(404, "106", $"The table '{resource}' is not found.");
+
+            //{表}/$count (件数だけ。text/plain)
+            if (segments.Count == 3 && segments[2] == "$count" && keyText == null)
+                return method == "GET" ? CountRows(table, request) : MethodNotAllowed(request);
+            if (segments.Count != 2) return Unsupported(request);
+
+            if (keyText == null)
+            {
+                return method switch
+                {
+                    "GET" => QueryRows(table, request),
+                    "POST" => Create(table, request),
+                    _ => MethodNotAllowed(request),
+                };
+            }
+            //キーは 'C-100' / 100 か、ROWID=11 (主キーのある表でも ROWID で指せる。作成の Location はこの形)
+            var keyField = table.Key;
+            if (!keyText.StartsWith('\'') && keyText.Contains('='))
+            {
+                var name = keyText[..keyText.IndexOf('=')].Trim();
+                if (name != MockField.RowIdName) return Error(400, "960", $"This mock supports only ROWID=n as a named key ('{keyText}').");
+                keyField = table.RowId;
+                keyText = keyText[(keyText.IndexOf('=') + 1)..];
+            }
+            var key = MockODataQuery.ParseKey(keyText);
+            return method switch
+            {
+                "GET" => ReadOne(table, keyField, key, request),
+                "PATCH" => Update(table, keyField, key, request),
+                "DELETE" => Delete(table, keyField, key, request),
+                _ => MethodNotAllowed(request),
+            };
+        }
+
+        /// <summary>$ で始まるクエリを取り出す。allowed 以外・2 回目は 400。$ で始まらないものは無視する。</summary>
+        static Dictionary<string, string> GetOptions(MockRequest request, params string[] allowed)
+        {
+            var options = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (key, value) in request.Query)
+            {
+                if (!key.StartsWith('$')) continue;
+                if (!allowed.Contains(key, StringComparer.Ordinal)) throw MockODataException.Syntax($"The query option '{key}' is not supported here.");
+                if (!options.TryAdd(key, value)) throw MockODataException.Syntax($"The query option '{key}' is given twice.");
+            }
+            return options;
+        }
+
+        static int? ReadCount(Dictionary<string, string> options, string name)
+        {
+            if (!options.TryGetValue(name, out var text)) return null;
+            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var n)) throw MockODataException.Syntax($"The value of {name} must be a non-negative integer.");
+            return n;
+        }
+
+        string DatabaseUrl(MockRequest request) => $"{request.BaseUrl}{BasePath}/{Uri.EscapeDataString(Database)}";
+
+        MockResponse DatabaseList(MockRequest request)
+            => Json(200, w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("@odata.context", $"{request.BaseUrl}{BasePath}/$metadata");
+                w.WriteStartArray("value");
+                w.WriteStartObject();
+                w.WriteString("name", Database);
+                w.WriteString("kind", "EntityContainer");
+                w.WriteString("url", Uri.EscapeDataString(Database));
+                w.WriteEndObject();
+                w.WriteEndArray();
+                w.WriteEndObject();
+            });
+
+        MockResponse ServiceDocument(MockRequest request)
+            => Json(200, w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("@odata.context", $"{DatabaseUrl(request)}/$metadata");
+                w.WriteStartArray("value");
+                foreach (var table in _tables)
+                {
+                    w.WriteStartObject();
+                    w.WriteString("name", table.Name);
+                    w.WriteString("kind", "EntitySet");
+                    w.WriteString("url", table.Name);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            });
+
+        /// <summary>$metadata の型の名前空間 (実物の形: com.filemaker.odata.&lt;ファイル&gt;.fmp12)。</summary>
+        string MetadataNamespace => $"com.filemaker.odata.{Database}.fmp12";
+
+        /// <summary>
+        /// 実物 (OData Engine 22.x の公開された $metadata) の形: 型名は表名に _ を付けたもの (表名と一致しない)・主キーの無い表は Key を書かない・
+        /// ROWID / ROWMODID は Property に並べない・計算フィールドは Calculation と Permissions (Read)・主キーの自動入力は AutoGenerated・
+        /// 型に BestRowID (ROWID) と RowVersion (ROWMODID)。
+        /// </summary>
+        MockResponse Metadata()
+        {
+            const string edmx = "http://docs.oasis-open.org/odata/ns/edmx";
+            const string edm = "http://docs.oasis-open.org/odata/ns/edm";
+            using var stream = new MemoryStream();
+            using (var w = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true }))
+            {
+                w.WriteStartDocument();
+                w.WriteStartElement("edmx", "Edmx", edmx);
+                w.WriteAttributeString("Version", "4.01");
+                w.WriteStartElement("edmx", "DataServices", edmx);
+                w.WriteStartElement("Schema", edm);
+                w.WriteAttributeString("Namespace", MetadataNamespace);
+                WriteAnnotation(w, edm, "ServerVersion", "String", "FileMaker.Mock");
+                for (var t = 0; t < _tables.Count; t++)
+                {
+                    var table = _tables[t];
+                    w.WriteStartElement("EntityType", edm);
+                    w.WriteAttributeString("Name", table.Name + "_");
+                    WriteAnnotation(w, edm, "com.filemaker.odata.TableID", "String", $"FMTID:{1065088 + t + 1}");
+                    if (table.HasPrimaryKey)
+                    {
+                        w.WriteStartElement("Key", edm);
+                        w.WriteStartElement("PropertyRef", edm);
+                        w.WriteAttributeString("Name", table.Key.Name);
+                        w.WriteEndElement();
+                        w.WriteEndElement();
+                    }
+                    for (var f = 0; f < table.Fields.Count; f++)
+                    {
+                        var field = table.Fields[f];
+                        w.WriteStartElement("Property", edm);
+                        w.WriteAttributeString("Name", field.Name);
+                        w.WriteAttributeString("Type", field.EdmType);
+                        if (field.Required) w.WriteAttributeString("Nullable", "false");
+                        WriteAnnotation(w, edm, "com.filemaker.odata.FieldID", "String", $"FMFID:{(t + 1) * 1000 + f + 1}");
+                        if (field == table.Key && table.AutoKey != MockAutoKey.None) WriteAnnotation(w, edm, "com.filemaker.odata.AutoGenerated", "Bool", "true");
+                        if (field.ValueList != null) WriteAnnotation(w, edm, "com.filemaker.odata.EnumType", "String", field.ValueList);
+                        if (field.Calculation != null)
+                        {
+                            WriteAnnotation(w, edm, "com.filemaker.odata.Calculation", "Bool", "true");
+                            w.WriteStartElement("Annotation", edm);
+                            w.WriteAttributeString("Term", "Org.OData.Core.V1.Permissions");
+                            w.WriteElementString("EnumMember", edm, "Org.OData.Core.V1.Permission/Read");
+                            w.WriteEndElement();
+                        }
+                        w.WriteEndElement();
+                    }
+                    WriteAnnotation(w, edm, "com.filemaker.odata.BestRowID", "String", MockField.RowIdName);
+                    WriteAnnotation(w, edm, "com.filemaker.odata.RowVersion", "String", MockField.RowModIdName);
+                    w.WriteEndElement();
+                }
+                w.WriteStartElement("EntityContainer", edm);
+                w.WriteAttributeString("Name", Database + ".fmp12");
+                foreach (var table in _tables)
+                {
+                    w.WriteStartElement("EntitySet", edm);
+                    w.WriteAttributeString("Name", table.Name);
+                    w.WriteAttributeString("EntityType", $"{MetadataNamespace}.{table.Name}_");
+                    WriteAnnotation(w, edm, "Org.OData.Core.V1.ResourcePath", "String", table.Name);
+                    w.WriteEndElement();
+                }
+                w.WriteEndElement();
+                w.WriteEndElement();
+                w.WriteEndElement();
+                w.WriteEndElement();
+                w.WriteEndDocument();
+            }
+            var response = new MockResponse { Status = 200, Body = Encoding.UTF8.GetString(stream.ToArray()), ContentType = "application/xml" };
+            response.Headers["OData-Version"] = "4.0";
+            return response;
+        }
+
+        static void WriteAnnotation(XmlWriter w, string ns, string term, string kind, string value)
+        {
+            w.WriteStartElement("Annotation", ns);
+            w.WriteAttributeString("Term", term);
+            w.WriteAttributeString(kind, value);
+            w.WriteEndElement();
+        }
+
+        static List<MockField> ResolveSelect(MockTable table, Dictionary<string, string> options)
+        {
+            if (!options.TryGetValue("$select", out var text)) return table.DefaultOutputFields();
+            var fields = new List<MockField>();
+            foreach (var name in MockODataQuery.ParseSelect(text))
+            {
+                var field = MockODataQuery.ResolveField(table, name);
+                if (!fields.Contains(field)) fields.Add(field);
+            }
+            return fields;
+        }
+
+        string ContextUrl(MockRequest request, MockTable table, Dictionary<string, string> options, bool entity)
+        {
+            var select = options.TryGetValue("$select", out var s) ? $"({s})" : string.Empty;
+            return $"{DatabaseUrl(request)}/$metadata#{table.Name}{select}{(entity ? "/$entity" : string.Empty)}";
+        }
+
+        MockResponse QueryRows(MockTable table, MockRequest request)
+        {
+            if (request.Query.Any(e => e.Key == "$apply")) return ApplyRows(table, request);
+            var options = GetOptions(request, "$filter", "$select", "$orderby", "$top", "$skip", "$count");
+            var fields = ResolveSelect(table, options);
+            MockFilterNode? filter = null;
+            if (options.TryGetValue("$filter", out var filterText)) filter = MockODataQuery.ParseFilter(filterText);
+            var orderBy = new List<(MockField Field, bool Descending)>();
+            if (options.TryGetValue("$orderby", out var orderText))
+            {
+                foreach (var (name, descending) in MockODataQuery.ParseOrderBy(orderText)) orderBy.Add((MockODataQuery.ResolveField(table, name), descending));
+            }
+            var top = ReadCount(options, "$top");
+            var skip = ReadCount(options, "$skip") ?? 0;
+            var withCount = false;
+            if (options.TryGetValue("$count", out var countText))
+            {
+                withCount = countText switch
+                {
+                    "true" => true,
+                    "false" => false,
+                    _ => throw MockODataException.Syntax("The value of $count must be true or false."),
+                };
+            }
+
+            var pageSize = Math.Max(1, MaxPageSize);
+            var limit = top == null ? pageSize : Math.Min(top.Value, pageSize);
+            List<object?[]> rows;
+            long? count = null;
+            lock (_lock)
+            {
+                using var command = _db.CreateCommand();
+                var where = filter == null ? string.Empty : " where " + MockODataQuery.ToSql(filter, table, command);
+                //並びが同じ行は作った順 (毎回同じ順になるように)
+                var order = string.Join(", ", orderBy.Select(e => MockODataQuery.Quote(e.Field.Column) + (e.Descending ? " desc" : string.Empty)).Append(MockField.RowIdColumn));
+                command.CommandText = $"select {SelectList(fields)} from {MockODataQuery.Quote(table.Name)}{where} order by {order} " +
+                    $"limit {(limit + 1).ToString(CultureInfo.InvariantCulture)} offset {skip.ToString(CultureInfo.InvariantCulture)}";
+                rows = ReadRows(command, fields.Count);
+                if (withCount)
+                {
+                    command.CommandText = $"select count(*) from {MockODataQuery.Quote(table.Name)}{where}";
+                    count = Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+                }
+            }
+            var hasMore = rows.Count > limit && (top == null || top.Value > limit);
+            if (rows.Count > limit) rows.RemoveRange(limit, rows.Count - limit);
+
+            string? nextLink = null;
+            if (hasMore)
+            {
+                var query = request.Query.Where(e => e.Key != "$skip" && e.Key != "$top").ToList();
+                query.Add(new("$skip", (skip + limit).ToString(CultureInfo.InvariantCulture)));
+                if (top != null) query.Add(new("$top", (top.Value - limit).ToString(CultureInfo.InvariantCulture)));
+                nextLink = $"{DatabaseUrl(request)}/{Uri.EscapeDataString(table.Name)}?" +
+                    string.Join("&", query.Select(e => EscapeQueryName(e.Key) + "=" + Uri.EscapeDataString(e.Value)));
+            }
+
+            return Json(200, w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("@odata.context", ContextUrl(request, table, options, false));
+                if (count != null) w.WriteNumber("@odata.count", count.Value);
+                w.WriteStartArray("value");
+                foreach (var row in rows)
+                {
+                    w.WriteStartObject();
+                    WriteRow(w, fields, row);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                if (nextLink != null) w.WriteString("@odata.nextLink", nextLink);
+                w.WriteEndObject();
+            });
+        }
+
+        /// <summary>
+        /// GET {表}?$apply=[filter(...)/]groupby((...),aggregate(...)) / aggregate(...)。コネクターが送る形だけ (ほかの $ オプションと一緒は 400)。
+        /// 応答は {"value":[{軸のフィールド..., 別名: 値}]} (実物の形は未確認。集計値は数値、最小・最大はフィールドの型)。ページに分けない。
+        /// </summary>
+        MockResponse ApplyRows(MockTable table, MockRequest request)
+        {
+            var options = GetOptions(request, "$apply");
+            var apply = MockODataQuery.ParseApply(options["$apply"]);
+            var groups = apply.GroupBy.Select(e => MockODataQuery.ResolveField(table, e)).Distinct().ToList();
+            var items = apply.Aggregates.Select(e => (Field: MockODataQuery.ResolveField(table, e.Field), e.Function, e.Alias)).ToList();
+            var names = new HashSet<string>(groups.Select(e => e.Name), StringComparer.Ordinal);
+            foreach (var item in items)
+            {
+                if (!names.Add(item.Alias)) throw MockODataException.Syntax($"The alias '{item.Alias}' is used twice.");
+                if (item.Function is "sum" or "average" && !(item.Field.IsSystem || item.Field.Type == MockFieldType.Number))
+                    throw MockODataException.Syntax($"{item.Function} is supported only for number fields ('{item.Field.Name}' is {item.Field.EdmType}).");
+            }
+            List<object?[]> rows;
+            lock (_lock)
+            {
+                using var command = _db.CreateCommand();
+                var where = apply.Filter == null ? string.Empty : " where " + MockODataQuery.ToSql(apply.Filter, table, command);
+                var select = groups.Select(e => MockODataQuery.Quote(e.Column)).Concat(items.Select(e =>
+                {
+                    var column = MockODataQuery.Quote(e.Field.Column);
+                    return e.Function switch
+                    {
+                        "sum" => $"sum({column})",
+                        "min" => $"min({column})",
+                        "max" => $"max({column})",
+                        "average" => $"avg({column})",
+                        _ => $"count(distinct {column})",
+                    };
+                }));
+                var groupBy = groups.Count == 0 ? string.Empty : " group by " + string.Join(", ", groups.Select(e => MockODataQuery.Quote(e.Column)));
+                command.CommandText = $"select {string.Join(", ", select)} from {MockODataQuery.Quote(table.Name)}{where}{groupBy}";
+                rows = ReadRows(command, groups.Count + items.Count);
+            }
+            return Json(200, w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("@odata.context", $"{DatabaseUrl(request)}/$metadata#{table.Name}({string.Join(",", groups.Select(e => e.Name).Concat(items.Select(e => e.Alias)))})");
+                w.WriteStartArray("value");
+                foreach (var row in rows)
+                {
+                    w.WriteStartObject();
+                    for (var i = 0; i < groups.Count; i++)
+                    {
+                        w.WritePropertyName(groups[i].Name);
+                        MockValues.WriteJson(w, groups[i], row[i]);
+                    }
+                    for (var i = 0; i < items.Count; i++)
+                    {
+                        var value = row[groups.Count + i];
+                        w.WritePropertyName(items[i].Alias);
+                        if (value == null) w.WriteNullValue();
+                        else if (items[i].Function is "min" or "max") MockValues.WriteJson(w, items[i].Field, value);
+                        else if (value is long l) w.WriteNumberValue(l);
+                        else w.WriteNumberValue(Convert.ToDecimal(value, CultureInfo.InvariantCulture));
+                    }
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            });
+        }
+
+        /// <summary>GET {表}/$count?$filter=... 応答は text/plain の数字。</summary>
+        MockResponse CountRows(MockTable table, MockRequest request)
+        {
+            var options = GetOptions(request, "$filter");
+            MockFilterNode? filter = null;
+            if (options.TryGetValue("$filter", out var filterText)) filter = MockODataQuery.ParseFilter(filterText);
+            long count;
+            lock (_lock)
+            {
+                using var command = _db.CreateCommand();
+                var where = filter == null ? string.Empty : " where " + MockODataQuery.ToSql(filter, table, command);
+                command.CommandText = $"select count(*) from {MockODataQuery.Quote(table.Name)}{where}";
+                count = Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+            }
+            var response = new MockResponse { Status = 200, Body = count.ToString(CultureInfo.InvariantCulture), ContentType = "text/plain" };
+            response.Headers["OData-Version"] = "4.0";
+            return response;
+        }
+
+        static string EscapeQueryName(string name) => name.StartsWith('$') ? "$" + Uri.EscapeDataString(name[1..]) : Uri.EscapeDataString(name);
+
+        static object KeyValue(MockField keyField, MockLiteral key)
+        {
+            var value = MockValues.FromLiteral(keyField, key, out var error);
+            if (error != null) throw MockODataException.Syntax(error);
+            return value ?? throw MockODataException.Syntax("The key must not be null.");
+        }
+
+        static MockResponse RecordNotFound(MockTable table, MockField keyField, MockLiteral key)
+            => Error(404, "101", $"The record {table.Name}({(keyField.IsRowId && table.HasPrimaryKey ? "ROWID=" : string.Empty)}{key.Source}) is missing.");
+
+        /// <summary>行の URL を ROWID で ({db}/{表}(ROWID=n))。作成の Location (return=minimal) はこの形。</summary>
+        string RowIdUrl(MockRequest request, MockTable table, long rowId)
+            => $"{DatabaseUrl(request)}/{Uri.EscapeDataString(table.Name)}({MockField.RowIdName}={rowId.ToString(CultureInfo.InvariantCulture)})";
+
+        /// <summary>行の URL ({db}/{表}(キー))。</summary>
+        string EntityUrl(MockRequest request, MockTable table, object? key)
+        {
+            var literal = key is string s && !table.Key.IsRowId && table.Key.Type == MockFieldType.Text
+                ? "'" + Uri.EscapeDataString(s.Replace("'", "''")).Replace("%27", "'") + "'"
+                : key switch
+                {
+                    long l => l.ToString(CultureInfo.InvariantCulture),
+                    double d => ((decimal)d).ToString(CultureInfo.InvariantCulture),
+                    _ => Uri.EscapeDataString(Convert.ToString(key, CultureInfo.InvariantCulture) ?? string.Empty),
+                };
+            return $"{DatabaseUrl(request)}/{Uri.EscapeDataString(table.Name)}({literal})";
+        }
+
+        MockResponse ReadOne(MockTable table, MockField keyField, MockLiteral key, MockRequest request)
+        {
+            var options = GetOptions(request, "$select");
+            var fields = ResolveSelect(table, options);
+            var value = KeyValue(keyField, key);
+            object?[]? row;
+            lock (_lock)
+            {
+                var rowId = FindRowId(table, keyField, value);
+                row = rowId == null ? null : ReadRow(table, rowId.Value, fields);
+            }
+            if (row == null) return RecordNotFound(table, keyField, key);
+            return Json(200, w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("@odata.context", ContextUrl(request, table, options, true));
+                WriteRow(w, fields, row);
+                w.WriteEndObject();
+            });
+        }
+
+        /// <summary>本文 (JSON のオブジェクト) → 書くフィールドと値。@ で始まるキー (注釈) は無視する。</summary>
+        static List<(MockField Field, object? Value)> ReadBody(MockTable table, string? body)
+        {
+            JsonDocument document;
+            try
+            {
+                document = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "null" : body);
+            }
+            catch (JsonException)
+            {
+                throw new MockWriteException("960", "The request body is not valid JSON.");
+            }
+            using (document)
+            {
+                if (document.RootElement.ValueKind != JsonValueKind.Object) throw new MockWriteException("960", "The request body must be a JSON object.");
+                var values = new List<(MockField, object?)>();
+                foreach (var property in document.RootElement.EnumerateObject())
+                {
+                    if (property.Name.StartsWith('@')) continue;
+                    var field = table.FindField(property.Name) ?? throw new MockWriteException("102", $"The field '{property.Name}' does not exist in table '{table.Name}'.");
+                    if (field.IsComputed) throw new MockWriteException("201", $"The field '{field.Name}' cannot be modified.");
+                    if (values.Any(e => e.Item1 == field)) throw new MockWriteException("960", $"The field '{field.Name}' is given twice.");
+                    var value = MockValues.FromJson(field, property.Value, out var error);
+                    if (error != null) throw new MockWriteException(MockValues.TypeErrorCode(field.Type), error);
+                    values.Add((field, value));
+                }
+                return values;
+            }
+        }
+
+        static (bool Minimal, bool Given) ReadPrefer(MockRequest request)
+        {
+            var parts = (request.Prefer ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Any(e => string.Equals(e, "return=minimal", StringComparison.OrdinalIgnoreCase))) return (true, true);
+            return (false, parts.Any(e => string.Equals(e, "return=representation", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        /// <summary>書き込みが成功したあと。仕込んだ障害があれば、書いたうえでそちらを返す。</summary>
+        MockResponse AfterWrite(MockRequest request, MockResponse response)
+        {
+            var fault = TakeFault(FaultTiming.AfterWrite, request.Method);
+            return fault == null ? response : FaultResponse(fault);
+        }
+
+        MockResponse Create(MockTable table, MockRequest request)
+        {
+            GetOptions(request);
+            var values = ReadBody(table, request.Body);
+            var fields = table.DefaultOutputFields();
+            object?[] row;
+            object? key;
+            long rowId;
+            lock (_lock)
+            {
+                rowId = InsertCore(table, values);
+                row = ReadRow(table, rowId, fields)!;
+                key = ReadRow(table, rowId, new List<MockField> { table.Key })![0];
+            }
+            var (minimal, given) = ReadPrefer(request);
+            MockResponse response;
+            if (minimal)
+            {
+                //実物の公開応答: 204・本文なし・Location は {表}(ROWID=n) (主キーのある表でも)
+                response = NoContent();
+                response.Headers["Location"] = RowIdUrl(request, table, rowId);
+                response.Headers["OData-EntityId"] = RowIdUrl(request, table, rowId);
+            }
+            else
+            {
+                response = Json(201, w =>
+                {
+                    w.WriteStartObject();
+                    w.WriteString("@odata.context", $"{DatabaseUrl(request)}/$metadata#{table.Name}/$entity");
+                    WriteRow(w, fields, row);
+                    w.WriteEndObject();
+                });
+                response.Headers["Location"] = table.HasPrimaryKey ? EntityUrl(request, table, key) : RowIdUrl(request, table, rowId);
+            }
+            if (given) response.Headers["Preference-Applied"] = minimal ? "return=minimal" : "return=representation";
+            return AfterWrite(request, response);
+        }
+
+        /// <summary>
+        /// PATCH {表}(キー)。実物と同じく、無いキーへの PATCH は If-Match が無ければ新しい行を作って 201、If-Match: * があれば 404 (error.code "-1023")。
+        /// If-Match は * だけを受け付ける (コネクターはほかの値を送らない)。
+        /// </summary>
+        MockResponse Update(MockTable table, MockField keyField, MockLiteral key, MockRequest request)
+        {
+            GetOptions(request);
+            if (request.IfMatch != null && request.IfMatch.Trim() != "*") return Error(400, "960", $"This mock supports only If-Match: * ('{request.IfMatch}').");
+            var value = KeyValue(keyField, key);
+            var values = ReadBody(table, request.Body);
+            var fields = table.DefaultOutputFields();
+            object?[] row;
+            long? rowId;
+            lock (_lock)
+            {
+                rowId = FindRowId(table, keyField, value);
+                if (rowId == null)
+                {
+                    if (request.IfMatch != null) return Error(404, "-1023", $"The record {table.Name}({key.Source}) is missing.");
+                    //無いキーへの PATCH は、URL のキー (主キー) と本文の値で新しい行を作る
+                    if (!keyField.IsSystem && values.All(e => e.Field != keyField)) values.Add((keyField, value));
+                    var created = InsertCore(table, values);
+                    row = ReadRow(table, created, fields)!;
+                    var createdResponse = Json(201, w =>
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("@odata.context", $"{DatabaseUrl(request)}/$metadata#{table.Name}/$entity");
+                        WriteRow(w, fields, row);
+                        w.WriteEndObject();
+                    });
+                    createdResponse.Headers["Location"] = RowIdUrl(request, table, created);
+                    return AfterWrite(request, createdResponse);
+                }
+                UpdateCore(table, rowId.Value, values);
+                row = ReadRow(table, rowId.Value, fields)!;
+            }
+            var (minimal, given) = ReadPrefer(request);
+            var response = minimal ? NoContent() : Json(200, w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("@odata.context", $"{DatabaseUrl(request)}/$metadata#{table.Name}/$entity");
+                WriteRow(w, fields, row);
+                w.WriteEndObject();
+            });
+            if (given) response.Headers["Preference-Applied"] = minimal ? "return=minimal" : "return=representation";
+            return AfterWrite(request, response);
+        }
+
+        MockResponse Delete(MockTable table, MockField keyField, MockLiteral key, MockRequest request)
+        {
+            GetOptions(request);
+            var value = KeyValue(keyField, key);
+            lock (_lock)
+            {
+                var rowId = FindRowId(table, keyField, value);
+                if (rowId == null) return RecordNotFound(table, keyField, key);
+                using var command = _db.CreateCommand();
+                command.CommandText = $"delete from {MockODataQuery.Quote(table.Name)} where {MockField.RowIdColumn} = @rowid";
+                command.Parameters.AddWithValue("@rowid", rowId.Value);
+                command.ExecuteNonQuery();
+            }
+            return AfterWrite(request, NoContent());
+        }
+    }
+}

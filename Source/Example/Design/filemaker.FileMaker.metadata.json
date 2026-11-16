@@ -1,0 +1,288 @@
+{
+  "Tables": [
+    {
+      "Name": "AuditLog",
+      "Keys": [
+        "ROWID"
+      ],
+      "Columns": [
+        {
+          "Name": "ROWID",
+          "Kind": "Number",
+          "ReadOnly": true
+        },
+        {
+          "Name": "EventTime",
+          "Kind": "DateTime",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Action",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "TableName",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "RecordKey",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "StaffID",
+          "Kind": "String",
+          "ReadOnly": false
+        }
+      ]
+    },
+    {
+      "Name": "Customers",
+      "Keys": [
+        "CustomerID"
+      ],
+      "Columns": [
+        {
+          "Name": "CustomerID",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "会社名",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Contact Name",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Prefecture",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Status",
+          "Kind": "String",
+          "ReadOnly": false,
+          "ValueList": "顧客ステータス"
+        },
+        {
+          "Name": "CreditLimit",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "IsActive",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "UpdatedAt",
+          "Kind": "DateTime",
+          "ReadOnly": false
+        }
+      ]
+    },
+    {
+      "Name": "OrderLines",
+      "Keys": [
+        "LineID"
+      ],
+      "Columns": [
+        {
+          "Name": "LineID",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "OrderID",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "ProductCode",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Quantity",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "UnitPrice",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "受け取り時刻",
+          "Kind": "Time",
+          "ReadOnly": false
+        }
+      ]
+    },
+    {
+      "Name": "Orders",
+      "Keys": [
+        "OrderID"
+      ],
+      "Columns": [
+        {
+          "Name": "OrderID",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "CustomerID",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "OrderDate",
+          "Kind": "Date",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Amount",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Note",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "AmountWithTax",
+          "Kind": "Number",
+          "ReadOnly": true
+        },
+        {
+          "Name": "Version",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Deleted",
+          "Kind": "Number",
+          "ReadOnly": false
+        }
+      ]
+    },
+    {
+      "Name": "Products",
+      "Keys": [
+        "ProductCode"
+      ],
+      "Columns": [
+        {
+          "Name": "ProductCode",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "ProductName",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Category",
+          "Kind": "String",
+          "ReadOnly": false,
+          "ValueList": "商品分類"
+        },
+        {
+          "Name": "UnitPrice",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Discontinued",
+          "Kind": "Number",
+          "ReadOnly": false
+        },
+        {
+          "Name": "発売日",
+          "Kind": "Date",
+          "ReadOnly": false
+        }
+      ]
+    },
+    {
+      "Name": "Staff",
+      "Keys": [
+        "StaffID"
+      ],
+      "Columns": [
+        {
+          "Name": "StaffID",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Email",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "氏名",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "Role",
+          "Kind": "String",
+          "ReadOnly": false
+        },
+        {
+          "Name": "IsActive",
+          "Kind": "Number",
+          "ReadOnly": false
+        }
+      ]
+    }
+  ],
+  "ValueLists": [
+    {
+      "Name": "商品分類",
+      "Values": [
+        {
+          "Value": "紙"
+        },
+        {
+          "Value": "筆記具"
+        },
+        {
+          "Value": "ファイル"
+        },
+        {
+          "Value": "事務用品"
+        },
+        {
+          "Value": "事務機器"
+        }
+      ]
+    },
+    {
+      "Name": "顧客ステータス",
+      "Values": [
+        {
+          "Value": "Active",
+          "DisplayText": "取引中"
+        },
+        {
+          "Value": "Prospect",
+          "DisplayText": "見込み"
+        },
+        {
+          "Value": "Suspended",
+          "DisplayText": "取引停止"
+        }
+      ]
+    }
+  ]
+}

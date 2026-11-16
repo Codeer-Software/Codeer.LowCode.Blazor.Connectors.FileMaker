@@ -1,0 +1,93 @@
+{
+  "Name": "OrderLine",
+  "DataSourceName": "FileMaker",
+  "DbTable": "OrderLines",
+  "Fields": [
+    {
+      "DbColumn": "LineID",
+      "Name": "Id",
+      "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.IdFieldDesign"
+    },
+    {
+      "SearchCondition": {
+        "LimitCount": 50,
+        "ModuleName": "Order"
+      },
+      "ValueVariable": "Id.Value",
+      "DisplayTextVariable": "Id.Value",
+      "DbColumn": "OrderID",
+      "DisplayName": "受注",
+      "Name": "Order",
+      "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.LinkFieldDesign"
+    },
+    {
+      "SearchCondition": {
+        "LimitCount": 50,
+        "ModuleName": "Product"
+      },
+      "ValueVariable": "Id.Value",
+      "DisplayTextVariable": "ProductName.Value",
+      "DbColumn": "ProductCode",
+      "DisplayName": "商品",
+      "Name": "Product",
+      "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.SelectFieldDesign"
+    },
+    {
+      "DbColumn": "Quantity",
+      "DisplayName": "数量",
+      "Name": "Quantity",
+      "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.NumberFieldDesign"
+    },
+    {
+      "DbColumn": "UnitPrice",
+      "DisplayName": "単価",
+      "Name": "UnitPrice",
+      "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.NumberFieldDesign"
+    },
+    {
+      "DbColumn": "受け取り時刻",
+      "DisplayName": "受け取り時刻",
+      "Name": "ReceiveTime",
+      "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.TimeFieldDesign"
+    }
+  ],
+  "ListLayouts": {
+    "": {
+      "Elements": [
+        [
+          {
+            "FieldName": "Product",
+            "Width": 240,
+            "CanUserSort": false
+          },
+          {
+            "FieldName": "Quantity",
+            "Width": 100,
+            "CanUserSort": false
+          },
+          {
+            "FieldName": "UnitPrice",
+            "Width": 120,
+            "CanUserSort": false
+          },
+          {
+            "FieldName": "ReceiveTime",
+            "CanUserSort": false
+          }
+        ]
+      ]
+    }
+  },
+  "SearchLayouts": {
+    "": {
+      "Layout": {
+        "Name": "",
+        "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.SearchGridLayoutDesign"
+      }
+    }
+  },
+  "LinkFieldNames": [
+    "Order.Customer",
+    "Product.Category"
+  ]
+}

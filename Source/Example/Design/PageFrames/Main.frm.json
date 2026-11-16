@@ -1,0 +1,100 @@
+{
+  "IsApplicationRoot": true,
+  "Name": "Main",
+  "Left": {
+    "IsVisible": true,
+    "Home": {
+      "Type": "Text",
+      "Text": "Home"
+    },
+    "Links": [
+      {
+        "Title": "顧客",
+        "Module": "Customer"
+      },
+      {
+        "Title": "商品",
+        "Module": "Product"
+      },
+      {
+        "Title": "受注",
+        "Module": "Order",
+        "ListPageDesign": {
+          "ListFieldDesign": {
+            "CanNavigateToDetail": true,
+            "SearchCondition": {
+              "LimitCount": 50,
+              "SortConditions": [
+                {
+                  "Variable": "Customer.CompanyName.Value"
+                },
+                {
+                  "Variable": "OrderDate.Value",
+                  "IsDescending": true
+                }
+              ]
+            },
+            "PagerPosition": "Bottom",
+            "CanDelete": true,
+            "Name": "",
+            "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.ListFieldDesign"
+          }
+        }
+      },
+      {
+        "Title": "商品から受注を探す",
+        "Module": "OrderByProduct",
+        "ModulePageType": "Detail"
+      },
+      {
+        "Title": "顧客別の売上",
+        "Module": "SalesByCustomer",
+        "ModulePageType": "Detail"
+      },
+      {
+        "Title": "受注件数 (スクリプト)",
+        "Module": "OrderCountScript",
+        "ModulePageType": "Detail"
+      },
+      {
+        "Title": "担当者",
+        "Module": "Staff"
+      },
+      {
+        "Title": "操作ログ",
+        "Module": "AuditLog"
+      },
+      {
+        "Title": "ユーザー",
+        "Module": "AppUser"
+      }
+    ],
+    "Foreground": "#ffffff",
+    "BackgroundStart": "#052767",
+    "BackgroundEnd": "#3a0647"
+  },
+  "Right": {
+    "Foreground": "#ffffff",
+    "BackgroundStart": "#052767",
+    "BackgroundEnd": "#3a0647"
+  },
+  "Header": {
+    "Foreground": "#000000",
+    "Background": "#f8f9fa"
+  },
+  "TopPageModuleDesign": {
+    "Module": "Home",
+    "ListPageDesign": {
+      "ListFieldDesign": {
+        "SearchCondition": {
+          "LimitCount": 50
+        },
+        "PagerPosition": "Bottom",
+        "CanDelete": true,
+        "Name": "",
+        "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.ListFieldDesign"
+      }
+    }
+  },
+  "TopPageModule": "Home"
+}

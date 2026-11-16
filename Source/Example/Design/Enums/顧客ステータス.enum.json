@@ -1,0 +1,17 @@
+{
+  "Name": "顧客ステータス",
+  "Members": [
+    {
+      "Name": "Active",
+      "DisplayText": "取引中"
+    },
+    {
+      "Name": "Prospect",
+      "DisplayText": "見込み"
+    },
+    {
+      "Name": "Suspended",
+      "DisplayText": "取引停止"
+    }
+  ]
+}
