@@ -9,6 +9,7 @@ NuGet パッケージ `Codeer.LowCode.Blazor.Connectors.FileMaker.Server` / `Cod
 - **本体リポジトリ**: `C:\tfs\codeer\Codeer.LowCode.Blazor` (参照用、直接編集しない)。本体は NuGet パッケージで参照する
 - **作りの手本**: `C:\GitHub\Codeer.LowCode.Blazor.Connectors.NetSuite` (同じ構成の先行コネクター。プロジェクトの分け方・csproj・テストのハーネス・Example・Designer の結線はここに揃える)
 - **利用者向けドキュメント**: `Docs/FileMaker.md` / モックは `Docs/FileMakerMock.md` / サンプルは `Docs/Example.md`
+- **TODO**: `Docs/TODO.md` (これから対応する予定のもの。TODO はこのファイルに置いて Git で管理する)
 - **調査資料**: `Docs/01_filemaker_api_inventory.md` (API 調査) / `Docs/02_filemaker_connector_spec.md` (仕様案。外部の調査者の提案で、このリポの決定ではない) /
   `Docs/03_filemaker_admin_api_matrix.md` (Admin API) / `Docs/04_research_request.md` (追加調査の依頼) /
   `Docs/05_filemaker_odata_research_results.md` (04 への回答。公式資料・公開された応答・第三者の検証による。実機の測定は 0 件)
@@ -24,29 +25,34 @@ Source/
 │   ├── FileMakerAccountResult.cs       # VerifyAccountAsync の結果 (Succeeded / InvalidCredentials / Failed)
 │   ├── FileMakerConnectionSettings.cs  # ConnectionString "Provider=FileMaker;..." の読み取り
 │   ├── FileMakerTableDefinition.cs     # OData の $metadata (EDMX) → 表と列の定義
-│   ├── FileMakerMetadataFile.cs        # 定義と値一覧を保存したファイル (デザイナ用)
+│   ├── FileMakerMetadataFile.cs        # 定義と値一覧を保存したファイル (デザインのサーバー専用ファイル。デザイナ = FromProject / アプリ = FromDeployedDesign・UpdateAsync で更新)
 │   ├── ODataTranslator.cs              # 本体の SQL → OData の要求 (読み出し・集計の計画・書き込みの対象)
 │   ├── ODataExecutor.cs                # 読み出し・集計の計画の実行 (値を集める条件の読み替え・要求の分割・メモリでの並び・$apply)
+│   ├── FileMakerContainers.cs          # オブジェクトフィールドの列の値 (JSON) の読み解きと、書き込みの本文 (Base64 + 注釈)
+│   ├── FileMakerContainerFile.cs       # GetContainerAsync の結果 (FileName・Content)
 │   └── FileMakerException.cs
+├── Codeer.LowCode.Blazor.Connectors.FileMaker/          # クライアント用パッケージ (Razor クラスライブラリ・net8)。FileMakerContainerField (Design / Data / ランタイム / Component)・FileMakerFieldsInitializer
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker.Designer/ # デザイナ用 (WPF)。SpecDocs の登録・メタ情報の更新メニュー・デザイナ用の IDbAccessor
-│   ├── FileMakerDesignerInitializer.cs # Initialize(env) = SpecDocs の登録 / Setup(env) = Tools のメニュー (メタ情報の更新) / CreateDbAccessor (定義はプロジェクトのフォルダのファイルから読む)
+│   ├── FileMakerDesignerInitializer.cs # Initialize(env) = SpecDocs の登録・FileMakerFieldsInitializer.Initialize() (ツールボックスに出す) / Setup(env) = Tools のメニュー (メタ情報の更新) / CreateDbAccessor (定義はプロジェクトのサーバー専用ファイルから読む)
 │   └── SpecDocs/FileMaker.md           # AI が FileMaker のモジュールを設計するための仕様 (デザイン側のことだけを書く)
 ├── FileMaker.Mock/                                      # FileMaker の OData API のモック (ASP.NET Core・SQLite のインメモリ)。パッケージにしない
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker.Test/     # NUnit。HTTP の偽物 (Harness/FakeFileMaker) の単体テストと、モック (TestServer) + 本体の ModuleDataIO の結合テスト (Mock*Test・Harness/MockHarness)
 └── Example/                                             # サンプル (パッケージにしない)。動かし方は Docs/Example.md
     ├── LowCodeApp.Designer/         # コネクターを組み込んだデザイナ (WPF・net8)。結線の見本 (App.xaml.cs / DbAccessorFactory.cs)。Design の AppUser のため Extras.Designer も組み込む
     ├── LowCodeApp.Server/ LowCodeApp.Client/ LowCodeApp.Client.Shared/   # Web アプリ (net10)。NetSuite の Example (Starter の Cookie ホストを書き出したもの) と同じ
-    │                                # テンプレートとの違い: DataService.cs の FileMakerDbAccessor の 2 行・.Server の ProjectReference・appsettings (Main = SQLite / FileMaker / FileMakerLogin)・パッケージの版 (公開済みの版)
+    │                                # テンプレートとの違い: DataService.cs の FileMakerDbAccessor の 2 行 (定義は FileMakerMetadataFile.FromDeployedDesign)・.Server の ProjectReference・appsettings (Main = SQLite / FileMaker / FileMakerLogin)・パッケージの版 (公開済みの版)
     │                                # FileMaker のアカウントでのログイン: AccountController.LoginFileMaker (/api/account/login_filemaker)・Infrastructure/FileMakerLoginSettings.cs・SystemConfig.FileMakerLogin・
     │                                #   login_options の FileMaker・Client の wwwroot/login.html と login.js (チェックボックス「FileMaker のアカウントでログイン」)
     │                                # FileMaker の接続文字列は appsettings に書かない (環境変数 ConnectionStrings__FileMaker)
-    ├── Design/                      # デザインのプロジェクト。Customer (状態 = 値一覧の Enum) / Product / Order (顧客リンク・リンク越しの会社名での検索と並び・計算フィールド・楽観ロック・論理削除・明細の一覧) / OrderLine / Staff / AuditLog (ROWID・読み取り専用) (FileMaker)・
+    │                                # オブジェクトフィールド: Controllers/FileMakerContainersController.cs (ダウンロード)・DataService.FileMaker・Client.Shared の ProjectReference と AppInfoService / Server の Program.cs の FileMakerFieldsInitializer.Initialize()
+    ├── Design/                      # デザインのプロジェクト。Customer (状態 = 値一覧の Enum) / Product (カタログ = オブジェクトフィールドのフィールド) / Order (顧客リンク・リンク越しの会社名での検索と並び・計算フィールド・楽観ロック・論理削除・明細の一覧) / OrderLine / Staff / AuditLog (ROWID・読み取り専用) (FileMaker)・
     │                                # OrderByProduct (明細の項目での検索) / SalesByCustomer (集計 = ModuleAggregator + Extras のクロス集計。上位 5 社 = WithinGroupsOf) / OrderCountScript (スクリプトの実行)・
-    │                                # Enums/顧客ステータス.enum.json (値一覧を写したもの)・AppUser (SQLite)・filemaker.FileMaker.metadata.json (モックの定義と値一覧)
+    │                                # Enums/顧客ステータス.enum.json (値一覧を写したもの)・AppUser (SQLite)・ServerFiles/filemaker.FileMaker.metadata.json (モックの定義と値一覧)
     └── Data/main.sql                # ログインするユーザーの表と admin / admin・FileMaker のアカウントでログインするユーザー (taro・外部ログイン名 = モックのアカウント taro.yamada@example.com)
 ```
 
-パッケージは 2 つ: サーバーは `.Server`、デザイナは `.Designer` (`.Server` に依存)。無印の名前はフロント用フィールドのために空けてある (NetSuite 版と同じ)。
+パッケージは 3 つ: サーバーは `.Server`、デザイナは `.Designer` (`.Server` と無印に依存)、クライアントのフィールドは無印 (`Codeer.LowCode.Blazor.Connectors.FileMaker`。core だけに依存)。
+`.Server` は無印を参照しない (フィールドの型は名前の文字で見分ける。`FileMakerDbAccessor.ContainerFieldDesignTypeFullName`)。無印はスコープ付き CSS を使わず、ホストに DI 登録を求めない。
 
 ## ビルド・テスト
 
@@ -113,6 +119,8 @@ Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Pass
 - 名前に `.` を含む表は扱わない (本体が `スキーマ.表` と読む)。名前に `"` を含む表・列も扱わない。定義から外す
 - モジュールの Id = `$metadata` の `<Key>` の列 (主キー)。`<Key>` の無い表 (実物の公開 XML では 13 型中 6 型) は `ROWID` 列 (数値・読み取り専用) を定義の先頭に足してキーにする。
   `ROWID` / `ROWMODID` は実物の `$metadata` の Property に並ばない。型の `BestRowID` 注釈は `<Key>` のある表にも付くが、`<Key>` を上書きしない。複合キーの表は書き込み不可 (読むだけ)
+- 行の URL のキー (`FileMakerTableDefinition.KeyLiteral`。書き込みとオブジェクトフィールドのダウンロードの 1 か所): 文字 `T('x')`・数字 `T(1)`。`<Key>` の無い表は ROWID が主キーなので `T(n)` (公式「主キーが無ければ ROWID」)。
+  `<Key>` があるのに使えず ROWID にした表 (主キーがオブジェクトフィールド・列にできない列) は `T(ROWID=n)` (`T(n)` は FileMaker の主キーの値と読まれる。C23)。この印は定義の `RowIdByName` (メタ情報のファイルにも `"RowIdByName": true`。付く表だけ書く)
 
 ### 型
 
@@ -123,7 +131,7 @@ Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Pass
 | `Edm.Date` | DateOnly | `yyyy-MM-dd` |
 | `Edm.TimeOfDay` | TimeOnly | `HH:mm:ss` |
 | `Edm.DateTimeOffset` | DateTime | FileMaker のタイムスタンプは時差を持たない。書くときは壁時計の値に `Z` を付け、読むときは時差の部分を捨てて壁時計の値にする (UTC 変換しない) |
-| `Edm.Binary` / `Edm.Stream` (オブジェクトフィールド) | 列にしない | 未対応 |
+| `Edm.Binary` / `Edm.Stream` (オブジェクトフィールド) | string (`RawDbTypeName` = `filemaker_container`) | 値は JSON の文字。下の「オブジェクトフィールド」 |
 
 - 読んだ値は決まった書式だけ受け付ける (数字 = JSON の数値か不変カルチャの数値の文字・日付 `yyyy-MM-dd`・時刻 `HH:mm:ss[.小数秒]`・タイムスタンプ `yyyy-MM-ddTHH:mm:ss[.小数秒][Z|±hh:mm]`。小数秒は保つ。null と `""` は null)。読めない値は表・列・値を入れた `FileMakerException`
 - 必須でも列の定義は null 可で見せる (NOT NULL にすると本体が空の値を型の既定値に置き換えて書く。必須は FileMaker が保存時に確かめる)
@@ -222,8 +230,13 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 - 集計後の絞り込み・並び・上限・グループの数はメモリで行う (並びの空の値は PostgreSQL と同じく昇順で後・降順で先。本体の SQL はそのつもりで組まれている)
 - 軸なしの集計は行が無くても 1 行 (件数 0・ほかは null)。軸が空の行は空の軸のグループになる
 - 応答の形は実物で未確認 (E38)。行の別名のキーをそのまま読み、数値は JSON の数値でも数値の文字でも読む。読めなければ `FileMakerException`
-- 日付を期間に丸める軸 (`date_trunc` / `to_char` / `interval` など) は拒否する。FileMaker の OData の集計に日付の関数が無いため。
-  メッセージで「FileMaker に期間 (年月など) の計算フィールドを作り、その項目を軸にする」と案内する
+- 日付を期間に丸める軸 (本体の `DateGroup`。`SqlParts.DateBucket` の PostgreSQL の式 `date_trunc('hour'|'day'|'week'|'month', C)` / `(date_trunc('quarter'|'year', S)[ + interval 'F months'])`、
+  C = 列 か (列 + interval 'N minutes')、S = C か (C - interval 'F months')) だけ受け付ける (`ReadGroupKey`。丸める列は日付・日時だけ)。ほかの日付の関数・違う形は拒否。
+  FileMaker の OData の集計に日付の関数が無いので、丸める前の列で細かく `groupby` してメモリで丸めてまとめ直す (`ODataExecutor.Truncate` = PostgreSQL の date_trunc と同じ。
+  日付は 0:00 の日時として丸め、週は月曜・年と四半期は年度の月だけずらして丸めて戻す)。鍵の型 (時 = 日時・ほか = 日付) は本体が決める。
+  平均・重複なしの件数はまとめ直せないので行を読んでメモリで集計する。行を選ぶ定義の突き合わせの列も同じ式で読む。
+  件数・合計・最小・最大でも `$apply` の応答の行は「丸める前の日付 (日時) の値 × ほかの細かく分ける列」の組の数で、`ReadApplyAsync` が `MaxRows` まで読む (超えたらエラー)。
+  タイムスタンプの列はほぼレコード数になる (利用者向けには `Docs/FileMaker.md`・SpecDocs に書いてある)
 - 行を選ぶ定義 (`WithinGroupsOf`。結合の最後の `inner join (同じ表の集計) 別名 on (列 = 別名."gN" or (列 is null and 別名."gN" is null)) and ...` / `on 1=1`。
   Extras のクロス集計が、2 つの軸で上位・集計後の絞り込みがあるときに作る): 選ぶ集計を先に実行して軸の値の組を集め (0 行なら何も選ばない)、本体の集計は突き合わせる列でも細かく分けて集計し、
   組が一致する細かいグループだけをメモリでまとめ直す。細かく分けるので、平均・重複なしの件数は行を読んでメモリで集計する。行数を数える `select count(*) from ... inner join (...)` も受け付ける。
@@ -238,11 +251,20 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 - リダイレクト (3xx) には従わず `InvalidRequest` にする (書き込みが GET に化ける・本文が別のホストへ送られるため)。書き込みの成功は想定のステータスだけ (作成 201/200/204・更新 200/204・削除 200/204。ほかの 2xx は `WriteResultUnknown`。更新の 201 は行が作られたと分かるエラー)
 - サーバーが返した URL (nextLink・作成の Location) は、相対なら要求した URL に対して解決し、同じ scheme / host / port で `{db}` の下にあるときだけ、認証を付けて GET する (組み直さない・二重にエンコードしない)。それ以外の nextLink はエラー、Location は使わない (キーが読めなければ `WriteResultUnknown`)
 - 件数 (`/$count`) は `text/plain` の数字として読む。数字でなければ `Unknown`
-- 定義: 実行時は `GET {db}/$metadata` を 1 回読んでプロセスの間持つ (本体も表の定義を static に持つ)。FileMaker のフィールドを変えたらアプリを再起動。
-  デザイナは保存したファイル `filemaker.<データソース名>.metadata.json` から読む (FileMaker に取りに行くのは Tools > FileMaker のメタ情報を更新 のときだけ)。
-  ファイルの更新は、同じフォルダの一時ファイルに書いて読み直して確かめてから置き換える (途中で失敗しても前のファイルが残る)・同じデータソースの更新は直列にする
+- 定義: アクセサに `FileMakerMetadataFile` を渡せばそのファイルから読む (下の「定義のファイル」)。渡さなければ `GET {db}/$metadata` を 1 回読んでプロセスの間持つ
 - 再試行: 読み出しは 429 / 502 / 503 / 504 / 通信失敗を 3 回まで。書き込みは再試行しない。書き込みを送ったあとの通信失敗・タイムアウト・5xx は `WriteResultUnknown` (実行されたか分からない)
 - エラー: `FileMakerException` (`Kind`: Authentication / NotFound / InvalidRequest / NotSupported / ServiceUnavailable / WriteResultUnknown / Unknown)。応答の `error.code` (文字のまま。`-1023` のような負の値もある) / `error.message` を入れる。JSON でないエラーの応答も `FileMakerException` にする。パスワード・接続文字列は入れない
+
+### 定義のファイル (FileMakerMetadataFile)
+
+- 表と列の定義・値一覧を、デザインのプロジェクトのサーバー専用ファイル `ServerFiles/filemaker.<データソース名>.metadata.json` に置く (本体の `DesignDataFileManager` の ServerFiles。
+  デザインと一緒に App.zip で配られ、画面へは送られない)。デザイナとアプリが同じファイルを読み、どちらも動いている間に `$metadata` を取りに行かない
+- ファイル名のデータソース名は、文字 (`char.IsLetterOrDigit`。日本語なども残す)・`_`・`-`・`.` 以外を `_` にする (OS に依らない)
+- `FromProject(projectDirectory)` = デザイナ (`ReadProjectServerFile`。毎回読み、中身が変わっていれば読み直す)。
+  `FromDeployedDesign(designFileDirectory)` = アプリ (`GetServerFile`。App.zip の更新日時と大きさが変わったときだけ zip を開く = デプロイし直せば次の要求から新しい定義・再起動不要)
+- ファイルが無ければ表は無い (デザイナに FileMaker の表が出ない・アプリはモジュールの表が無いエラー)。ファイルに無い表は `NotFound` で「メタ情報を更新して (デプロイし直して)」と案内する
+- 更新 (`UpdateAsync(connection, projectDirectory)`。Tools > FileMaker のメタ情報を更新): FileMaker から読み、書く内容を読み直して確かめてから `WriteProjectServerFile` で置き換える
+  (途中で失敗しても前のファイルが残る)・同じファイルの更新は直列にする。読んだ定義は差し替えるだけで書き換えない (並行して読む要求がある)
 
 ### 値一覧 (2026-11-16 決定)
 
@@ -272,15 +294,42 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 - Example: アカウント名で `LoginAccountStore.FindByExternalLoginNameAsync` (AppUser の外部ログイン名 = メール) → 無ければ 401。ロックは `LoginLockout` (鍵は `FileMaker:` + 名前・FileMaker に届かない失敗と未登録は数えない)。
   Cookie の provider は `FileMaker` (外部 IdP に無い名前なのでログアウトは Cookie を消すだけ)。データの読み書きは連携用のアカウントのまま
 
-### オブジェクトフィールド (2026-11-16 判断: 見送り)
+### オブジェクトフィールド (2026-11-20 実装: 専用のフィールド FileMakerContainerField)
 
-FileField を FileMaker のオブジェクトフィールドに結ぶことはしない。
+FileField には結ばない (2026-11-16 の判断のまま: 本体の保存先にレコードを渡す口が無い・DB 列格納は CLB 専用の Guid の列が要る)。
+代わりに、オブジェクトフィールド 1 つを扱う専用のフィールドをクライアント用パッケージに置いた (プリザンター版の添付のフィールドと同じ作り)。
 
-- 保存先 (ストレージ) 方式は本体に口が無い: Extras の `IFileStorage` は Guid だけを鍵にした読み書き (`IFileStorage.cs` 12-14)。本体の `FileLocation` / `FileSaveInfo` (`DataIO/FileLocation.cs` 5-8 / `DataIO/FileSaveInfo.cs` 5-8) にレコード (表・主キー・列) が無く、
-  保存先からは「どのレコードのどのオブジェクトフィールドか」が分からない。足りないもの = 保存先にレコードを渡す口
-- DB 列格納方式 (`FileFieldDesign.DbColumnFileContent`。`FileFieldDesign.cs` 38-41) は本体を変えずにコネクターで作れる形だが見送り: 中身を読むには Guid の列が要る
-  (`FileField.cs` 142 = Guid が無ければ中身なし・194-207 = アップロードで Guid と名前を作る) ので FileMaker に CLB のためだけのテキストのフィールド (Guid・ファイル名) を足してもらう必要がある、
-  オブジェクトは `$value` でレコードごとに別の要求 (一覧に出すと N+1)、本体の DB 列格納の上限 10MB (`FileFieldDesign.cs` 92)、オブジェクトの読み書きの形 (base64 か `$value` への PUT か・`Docs/05` E40) が実物で未確認
+- **列**: `$metadata` の `Edm.Binary` / `Edm.Stream` は `FileMakerColumnKind.Container` (メタ情報のファイルにも `"Kind": "Container"`)。本体へは文字の列 (`RawDbTypeName` = `filemaker_container`)。
+  主キーがオブジェクトフィールドなら ROWID をキーにする (行は `T(ROWID=n)` で指す。上の「名前の対応」)
+- **読む**: 一覧・詳細で中身もファイルの有無も読まない。`$select` に書かず (`select *` の ROWID の経路でも外す)、値はいつも `{}` (= 有無は分からない)。
+  理由: 公式資料では既定の応答にオブジェクトは入らず (`$select` に書いたときの応答の形は資料に無い。第三者 fm-odata-client は「クエリでは返らない」)、有無を軽く知る手段も資料に無い。
+  `$value` を行ごとに読むと N+1。名前を一覧に出したいときは FileMaker 側に `GetContainerAttribute ( フィールド ; "filename" )` の計算フィールドを作って TextField で出す (文書に案内)
+- **書く値** (クライアントの値 = JSON の文字。`FileMakerContainers`):
+  `{"Name","ContentType"?,"Base64"}` = 差し替え / `{"Deleted":true}` = 消す / それ以外 (`{}`・null・`""`・`{"HasFile":...}` = 読み直さない保存の後の状態) = 送らない。
+  送るのは Name・ContentType・Base64 だけ。形が不正 (JSON のオブジェクトでない・Name が無い・Base64 が読めない・空の Base64・Base64 と Deleted の両方) なら `InvalidRequest` (要求を送らない)
+- **書き込みの要求**: ほかの列と同じ PATCH / POST の JSON に入れる。差し替え = `"F": Base64`・`"F@com.filemaker.odata.Filename": 名前`・(種類があれば) `"F@com.filemaker.odata.ContentType": 種類`
+  (公式「Create a record with a file in a container field」「Update ... Base64」。種類が無ければ注釈を付けず、FileMaker がデータの先頭から推し量る)。
+  消す = `"F": null` (第三者 fsans/fms-odata-spec 07-containers が根拠。公式に削除の書き方は無い)。作成では消すものが無いので差し替えだけ送る。
+  1 要求なので順番・途中失敗の問題は無い。送る列が無くなった更新 (オブジェクトの値が送らないものだけ) は PATCH を送らず、where に合う行の数で 1 / 0 を返す。
+  バイト列の `PATCH T(key)/F` (公式。画像と PDF だけ) は使わない (ほかの列と 1 要求にできない・種類が限られる)
+- **条件・並び・集計・結合**: オブジェクトの列を使うと `FileMakerException` (`ODataTranslator.CheckColumn`。許すのは一覧の結果の列だけ)
+- **ダウンロード**: `FileMakerDbAccessor.GetContainerAsync(io, designData, module, id, field)` → `FileMakerContainerFile?`。
+  手順 = モジュールがこのアクセサの FileMaker のデータソース・フィールドの型名が `FileMakerContainerFieldDesign`・DbColumn がオブジェクトの列・Id のフィールドがキーの列 (1 列) →
+  `io.GetListAsync` (Id の一致・そのフィールドだけ。モジュール・行・フィールドの権限と論理削除が効く。読めないフィールドはデータから外れる) →
+  本体が読んだ行の Id から書き込みと同じキー (`KeyLiteral`。ROWID の表も同じ書き方) を作り `GET {表}(キー)/{F}/$value` (`Accept: */*`。読み出しなので再試行) → 中身が空でなければ名前と中身。
+  満たせなければ null (理由は区別しない・例外にしない)。名前は応答の Content-Disposition (返るかは資料に無い)、無ければ「列名 + Content-Type から決めた拡張子」(png / jpg / gif / tif / pdf)。
+  404・204・0 バイトはファイルなし。Controller はライブラリに持たせない (Example の `FileMakerContainersController`: `[Authorize]`・GET・`application/octet-stream` + `attachment` + nosniff・ファイル名の安全化)
+- **画面のフィールド** (`FileMakerContainerField`): 名前 (分かるときだけ) かダウンロードのリンク・ファイルを選んで差し替え・選んだものの取り消し・消す印を付ける / 外す。
+  リンクは保存済みのレコードで、差し替え・消す印が無く、無いと分かっていないとき (有無が分からないときも出す。無ければ 404)。`<a download>` にする (付けないと Blazor が画面の移動にする)。
+  一覧の行は分かっているときの名前だけ。検索の部品なし・スクリプトに値を出さない・変更が無ければ送らない・`AcceptChanges` で `{"HasFile":true,"Name":...}` / `{"HasFile":false}` にして `NotifyStateChanged` (本体の読み直さない保存はほかのフィールドを描き直さないので、呼ばないと「未保存」の印が残る)。
+  空のファイル (0 バイト) は `SetFileAsync` が入力エラーにして入れない (前の値のまま)。
+  必須は「無いと分かっている」(新しいレコード・消す印・`HasFile:false`) ときだけ止める。上限 (`MaxFileSizeMB`・既定 10) は画面での確認だけ (サーバーは大きさを確かめない)。
+  `IConfirmCopyFieldDesign.NeedCopy => false` (コピーで写さない)。ダウンロードの URL は `FileMakerContainerFieldDesign.DownloadUrl` (`api/filemaker/containers/download?module&id&field`)
+- **モックの根拠**: 既定の応答に入れない = 公式 (container と summary 以外を返す)。`$select` / `$filter` / `$orderby` / `$apply` に書くと 400 = 資料に形が無いので通さない (コネクターは書かない)。
+  `$value` = 公式 (保存した種類の Content-Type で中身)。Content-Disposition は付けない = 資料に無い。空は 204 = OData v4 の規格 (値が null の `$value`)。
+  `Accept: application/octet-stream` だけなら中身でなく名前を text/plain = 第三者の報告。JSON の Base64 と注釈 = 公式。注釈の無い名前は `Untitled.png` = 第三者。
+  種類は先頭バイトから推し量る (PNG・JPEG・GIF・TIFF・PDF・ほかは octet-stream) = 公式。null で消す = 第三者。`""`・読めない Base64・知らない注釈・値の無い注釈は 400 = 資料に無いので通さない。
+  オブジェクトの型は `Edm.Binary` = Docs/05 A02 (22.0.2 の公開 XML。版により `Edm.Stream`)
 
 ### モック (FileMaker.Mock)
 
@@ -291,6 +340,7 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 `return=minimal` の作成は 204 + `Location: {table}(ROWID=n)`・無いキーへの PATCH は If-Match なしなら 201 で行を作り、`If-Match: *` なら 404 / `-1023`。
 ほかに、値一覧のシステムの表 (`FileMaker_ValueLists` / `FileMaker_ValueList_<名前>`・`PublishValueLists = false` で 404)・`$metadata` の `EnumType` 注釈・スクリプト (`POST {db}/Script.<名前>`。
 `scripts` の action = result / echo / identity / error / count。無いスクリプトは 404 / `104`)・2 つ目以降のアカウント (`accounts`。違えば 401)。
+オブジェクトフィールド (`type: container`・`Edm.Binary`): 既定の応答に入れず、`$select` / `$filter` / `$orderby` / `$apply` は 400・`GET {table}(キー)/{F}/$value`・作成 / 更新の JSON の Base64 と注釈 (根拠は上の「オブジェクトフィールド」)。
 定義と初期データは `mock-data.json` (架空のサンプル)。コネクターが送らない構文は 400 で拒否する (通ってしまうと実物で落ちる形に気付けない)。
 実物と違う点は `Docs/FileMakerMock.md` に書く。
 
@@ -307,12 +357,18 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 - **結合先の列での並びは、条件に合う行を全部読んでメモリで並べる** (`MaxRows` まで)
 - **1 回の要求に入らない数の値は、収まる条件だけを要求に書き (値の多い一致は組に分ける)、残りの条件は読んだ行をメモリで評価して、メモリで重ね・並べ・ページを切る。** 要求の数は条件の大きさに比例する程度に収める。黙って切り捨てない (`MaxRows` を超えたらエラー)
 - **集めた値との一致の `not` は、空の行を `$filter` に明示して書く。** FileMaker の `not` が空の行をどう扱うかに頼らない (上記)
-- **集計は `$apply` (公式の関数だけ)。行数は `countdistinct(キー)`。** 日付の期間の軸は拒否し、FileMaker の計算フィールドを案内する。$apply で書けない集計は行を読んでメモリで集計する
+- **集計は `$apply` (公式の関数だけ)。行数は `countdistinct(キー)`。** 日付の期間の軸は日付ごとに集計してメモリで丸めてまとめ直す (本体が DB で集計したときと同じ値・型・並び)。$apply で書けない集計は行を読んでメモリで集計する
+- **表の定義はデザインのサーバー専用ファイルから読む。** 実行時に `$metadata` を取りに行かない。ファイルに無い表はエラー (メタ情報の更新とデプロイし直しを案内する)
+- **日付の列と日時の値の比較は PostgreSQL と同じ意味にする** (日付を 0:00 の日時として比べる。時刻のある日時と等しい = 空でない行は偽・空の行は unknown (`TriNode(真 = 行なし, 偽 = 列 ne null)`)。
+  なので `<>`・`not (=)`・`Not In` は空でない行だけ、`=`・`not (<>)` は 0 行。より大きい / 以上 = 翌日から・より小さい / 以下 = その日まで。
+  日時の列と日付の値は値を 0:00 の日時に。集めた値の突き合わせ・結合 (`ReadJoinAsync`) の突き合わせも結合先・当てる列の種類に寄せる = `ODataTranslator.NormalizeFor`)
 - **Starter (ホストのテンプレート) には組み込まない。** 使うアプリが 2 行足す
 - **値一覧はメタ情報の更新で取り込み、Enum の定義に写す。** 画面のたびに FileMaker から読まない (上記)
 - **スクリプトは ExecuteSqlField のストアドプロシージャ。** 送り直さない (上記)
 - **FileMaker のアカウントでのログインは、ライブラリは確認だけ・結線はホスト。** データは連携用のアカウントのまま (上記)
-- **オブジェクトフィールドは見送り。** 保存先の方式は本体に口が無く、DB 列格納の方式は FileMaker に CLB 専用のフィールドが要る (上記)
+- **オブジェクトフィールドは専用のフィールド (`FileMakerContainerField`) で扱う。FileField には結ばない。** 一覧・詳細では中身を読まず、書き込みはほかの列と同じ JSON に Base64 で入れ、ダウンロードはホストの口から (上記)
+- **読み取りの権限が無いモジュール (書くだけの画面) では、保存の後も選んだファイルが「未保存」の表示のまま残る。コードでは直さない (2026-11-20)。** 表示が残るだけで、もう一度送られることはない。
+  読んだ値を保存済みに読み替えると、ダイアログで編集する一覧の行などで、まだ保存していない選んだファイルを失うため
 
 ## 守ること
 
@@ -349,8 +405,12 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 - **P3 件数・同時更新**: `$filter` つき PATCH / DELETE の原子性と `fmodata.affected_rows`、ROWMODID・ETag での版の一致 (今は楽観ロックを先に確かめるだけにしている)
 - **P4 ロック・エラー・再送**: FileMaker Pro で編集中の行への書き込み、連動削除、成功の応答だけが失われたときの作成 (今は `WriteResultUnknown` にして再送しない)
 - **P5 認証と拡張**: 誤ったパスワード・fmodata の権限なし・ファイルを閉じた状態の応答、FileMaker Cloud、関連・値一覧・オブジェクト
+- **オブジェクトフィールド (2026-11-20 実装)**: `$metadata` の型 (`Edm.Binary` か `Edm.Stream` か)、既定の応答に本当に入らないか (入るなら何が入るか)、
+  JSON の PATCH / POST の Base64 と注釈 (`F@com.filemaker.odata.Filename` / `ContentType`) が通るか・画像と PDF 以外 (テキスト・Office など) を受け付けるか・注釈の無いときの名前、
+  `"F": null` で消えるか (公式資料に削除の書き方は無い)、`$value` の Content-Type・Content-Disposition (名前が返るか)・空のフィールドの応答 (204 / 404 / 0 バイトの 200 のどれか)・`Accept: */*` で中身が返るか、
+  大きいファイル (Base64 で本文が大きくなる。FileMaker Server・リバースプロキシの本文の上限)、外部保存 (外部ストレージ) のオブジェクト・参照で保存したオブジェクトの `$value`
 - **集計 (`$apply`)**: `filter(...)/groupby(...)` の書き方が通るか (変換の連結・`"..."` で囲んだ名前を groupby に書けるか)、`countdistinct` をキーの列 (ROWID を含む) に使えるか、
-  空の軸 (null) のグループが返るか、行の無い `aggregate(...)` の応答 (0 行か 1 行か)、合計・平均の値が数値か文字か・桁、`average` の綴り、行の別名のキーの形 (E38)、集計に件数の上限 (10,000 行) が掛かるか・続きのリンクが付くか、文字の軸の大文字・小文字がまとめられるか
+  空の軸 (null) のグループが返るか、行の無い `aggregate(...)` の応答 (0 行か 1 行か)、合計・平均の値が数値か文字か・桁、`average` の綴り、行の別名のキーの形 (E38)、集計に件数の上限 (10,000 行) が掛かるか・続きのリンクが付くか、文字の軸の大文字・小文字がまとめられるか、日付・タイムスタンプの列で groupby したときの軸の値の書式 (読み出しと同じ `yyyy-MM-dd` / `yyyy-MM-ddTHH:mm:ss` か。日付の期間の軸はこれを丸める)、日付の列を `gt` / `le` で日付のリテラルと比べる意味
 - **値を集める条件・要求の分割**: `(x eq a) or (x eq b) ...` を 50 個並べた $filter が通るか (URL の長さ・OR の数の上限。B20)、FileMaker の `eq` の大文字・小文字の扱い (メモリでの一致は完全一致なので、要求を分けたときだけ結果が変わりうる)、
   主表の比較の `not` が空の行を返すか (B13)。集めた値との一致の `not` は空の行を明示して書くので、FileMaker の `not` の空の扱いに頼らない
 - **メモリでの並び**: FileMaker の `$orderby` での空の値の位置・文字の並び (言語ごとの照合) とメモリの並び (空は昇順で先・文字は序数) の違い。結合先の列で並べたとき・要求を分けたときだけメモリで並べる
@@ -368,6 +428,5 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 
 未実装 (コネクターが未対応なだけで、FileMaker の制限ではないもの):
 
-- 日付を期間に丸める集計の軸 (FileMaker の計算フィールドで代わりにできる)
-- オブジェクトフィールド (添付。見送り。上記)・ポータル (Data API)・繰り返しフィールドの 2 つ目以降
+- オブジェクトフィールドを FileField・ImageField に結ぶこと (上記。専用のフィールドで扱う)・一覧でのファイル名の表示 (計算フィールドで代わりにする)・ポータル (Data API)・繰り返しフィールドの 2 つ目以降
 - 利用者本人の権限での接続・FileMaker Cloud (Claris ID)・OAuth

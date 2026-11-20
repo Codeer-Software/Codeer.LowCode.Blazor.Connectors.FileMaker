@@ -70,8 +70,60 @@ namespace FileMaker.Mock
             MockFieldType.Date => "a date string (yyyy-MM-dd)",
             MockFieldType.Time => "a time string (HH:mm:ss)",
             MockFieldType.Timestamp => "a timestamp string (yyyy-MM-ddTHH:mm:ssZ)",
+            MockFieldType.Container => "a Base64 string",
             _ => "a string",
         };
+
+        // ---------------------------------------------------------------- オブジェクトフィールド (SQLite には {"name","contentType","base64"} の JSON で持つ)
+
+        /// <summary>中身 → SQLite の値。</summary>
+        internal static string StoreContainer(string name, string contentType, byte[] content)
+            => JsonSerializer.Serialize(new Dictionary<string, string> { ["name"] = name, ["contentType"] = contentType, ["base64"] = Convert.ToBase64String(content) });
+
+        /// <summary>SQLite の値 → 中身 (空なら null)。</summary>
+        internal static MockContainer? ReadContainer(object? value)
+        {
+            if (value is not string text || text.Length == 0) return null;
+            using var document = JsonDocument.Parse(text);
+            var root = document.RootElement;
+            return new MockContainer(root.GetProperty("name").GetString()!, root.GetProperty("contentType").GetString()!, Convert.FromBase64String(root.GetProperty("base64").GetString()!));
+        }
+
+        /// <summary>
+        /// 中身の先頭のバイトから種類を推し量る (Claris の OData のガイド: Base64 で書いたファイルの種類はデータの先頭から決める)。
+        /// 画像 (PNG・JPEG・GIF・TIFF) と PDF のほかは application/octet-stream。
+        /// </summary>
+        internal static string SniffContentType(byte[] content)
+        {
+            static bool StartsWith(byte[] data, params byte[] head) => head.Length <= data.Length && head.Select((b, i) => data[i] == b).All(e => e);
+            if (StartsWith(content, 0x89, 0x50, 0x4E, 0x47)) return "image/png";
+            if (StartsWith(content, 0xFF, 0xD8, 0xFF)) return "image/jpeg";
+            if (StartsWith(content, 0x47, 0x49, 0x46, 0x38)) return "image/gif";
+            if (StartsWith(content, 0x49, 0x49, 0x2A, 0x00) || StartsWith(content, 0x4D, 0x4D, 0x00, 0x2A)) return "image/tiff";
+            if (StartsWith(content, 0x25, 0x50, 0x44, 0x46)) return "application/pdf";
+            return "application/octet-stream";
+        }
+
+        //mock-data.json の行の値: {"filename","contentType"?,"base64"}
+        static object? ContainerFromJson(MockField field, JsonElement value, out string? error)
+        {
+            error = null;
+            if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty("filename", out var name) && name.ValueKind == JsonValueKind.String &&
+                value.TryGetProperty("base64", out var base64) && base64.ValueKind == JsonValueKind.String)
+            {
+                try
+                {
+                    var content = Convert.FromBase64String(base64.GetString()!);
+                    var contentType = value.TryGetProperty("contentType", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString()! : SniffContentType(content);
+                    return StoreContainer(name.GetString()!, contentType, content);
+                }
+                catch (FormatException)
+                {
+                }
+            }
+            error = $"The value of container field '{field.Name}' must be {{\"filename\",\"contentType\",\"base64\"}} or null.";
+            return null;
+        }
 
         static string TypeError(MockField field) => $"The value of field '{field.Name}' must be {Expected(field.Type)} or null.";
 
@@ -82,6 +134,8 @@ namespace FileMaker.Mock
             if (value.ValueKind == JsonValueKind.Null) return null;
             switch (field.Type)
             {
+                case MockFieldType.Container:
+                    return ContainerFromJson(field, value, out error);
                 case MockFieldType.Text:
                     if (value.ValueKind == JsonValueKind.String)
                     {
@@ -136,7 +190,9 @@ namespace FileMaker.Mock
                     return null;
                 case JsonElement json:
                     return FromJson(field, json, out error);
-                case string s:
+                case MockContainer container when field.Type == MockFieldType.Container:
+                    return StoreContainer(container.Name, container.ContentType, container.Content);
+                case string s when field.Type != MockFieldType.Container:
                     return FromString(field, s, out error);
             }
             switch (field.Type)
@@ -195,7 +251,8 @@ namespace FileMaker.Mock
         /// <summary>SQLite の値を JSON に書く。</summary>
         internal static void WriteJson(Utf8JsonWriter writer, MockField field, object? value)
         {
-            if (value == null || value is DBNull)
+            //オブジェクトフィールドは応答の JSON に書かない ($select・既定の応答に入らない)
+            if (value == null || value is DBNull || field.Type == MockFieldType.Container)
             {
                 writer.WriteNullValue();
                 return;
@@ -215,11 +272,12 @@ namespace FileMaker.Mock
             writer.WriteStringValue(field.Type == MockFieldType.Timestamp ? text + "Z" : text);
         }
 
-        /// <summary>SQLite の値 → テストに返す .NET の値 (string / decimal / DateOnly / TimeOnly / DateTime / ROWID・ROWMODID は long)。</summary>
+        /// <summary>SQLite の値 → テストに返す .NET の値 (string / decimal / DateOnly / TimeOnly / DateTime / オブジェクトは MockContainer / ROWID・ROWMODID は long)。</summary>
         internal static object? ToClr(MockField field, object? value)
         {
             if (value == null || value is DBNull) return null;
             if (field.IsSystem) return Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            if (field.Type == MockFieldType.Container) return ReadContainer(value);
             var text = Convert.ToString(value, CultureInfo.InvariantCulture)!;
             return field.Type switch
             {

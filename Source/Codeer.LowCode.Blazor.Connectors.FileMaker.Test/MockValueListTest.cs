@@ -1,5 +1,7 @@
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness;
+using Codeer.LowCode.Blazor.DesignLogic;
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
@@ -26,7 +28,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Directory.Delete(_directory, true);
         }
 
-        JsonNode ReadFile() => JsonNode.Parse(File.ReadAllText(FileMakerMetadataFile.GetPath(_directory, TestConnections.DataSourceName)))!;
+        JsonNode ReadFile() => JsonNode.Parse(Encoding.UTF8.GetString(DesignDataFileManager.ReadProjectServerFile(_directory, FileMakerMetadataFile.GetFileName(TestConnections.DataSourceName))!))!;
+
+        List<FileMakerTableDefinition> Load() => FileMakerMetadataFile.FromProject(_directory).Load(TestConnections.DataSourceName);
 
         [Test]
         public async Task 値一覧と列の値一覧を取り込む()
@@ -42,7 +46,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(category.Select(e => (string)e!["Value"]!), Is.EqualTo(new[] { "紙", "筆記具", "ファイル", "事務用品", "事務機器" }));
             Assert.That(category.All(e => !e!.AsObject().ContainsKey("DisplayText")), Is.True);
 
-            var tables = FileMakerMetadataFile.Load(_directory, TestConnections.DataSourceName)!;
+            var tables = Load();
             Assert.That(tables.Single(e => e.Name == "Customers").FindColumn("Status")!.ValueList, Is.EqualTo("顧客ステータス"));
             Assert.That(tables.Single(e => e.Name == "Products").FindColumn("Category")!.ValueList, Is.EqualTo("商品分類"));
             Assert.That(tables.SelectMany(e => e.Columns).Count(e => e.ValueList != null), Is.EqualTo(2));
@@ -57,7 +61,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             await FileMakerMetadataFile.UpdateAsync(_h.Connection, _directory);
 
             Assert.That(ReadFile().AsObject().ContainsKey("ValueLists"), Is.False);
-            var tables = FileMakerMetadataFile.Load(_directory, TestConnections.DataSourceName)!;
+            var tables = Load();
             Assert.That(tables.Select(e => e.Name), Does.Contain("Customers"));
             Assert.That(tables.Single(e => e.Name == "Customers").FindColumn("Status")!.ValueList, Is.EqualTo("顧客ステータス"));
         }

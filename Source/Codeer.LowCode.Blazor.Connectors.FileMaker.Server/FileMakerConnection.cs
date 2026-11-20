@@ -477,6 +477,46 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             }
         }
 
+        // ---------------------------------------------------------------- オブジェクトフィールド
+
+        /// <summary>オブジェクトフィールドの中身 (<see cref="ReadContainerAsync"/> の結果)。</summary>
+        internal sealed record ContainerContent(byte[] Content, string? ContentType, string? FileName);
+
+        /// <summary>
+        /// オブジェクトフィールド 1 つの中身を読む (GET {db}/{表}(キー)/{フィールド}/$value。Claris の OData のガイド「Request the binary value for an individual field」)。
+        /// Accept は */* (application/octet-stream を送ると中身でなくファイル名が返るという第三者の報告があるため)。読み出しなのでやり直す。
+        /// 空のフィールドは null: 204 (OData の $value で値が null のとき)・404・本文が 0 バイトの 200。どの形が返るかは実物で未確認。
+        /// ファイル名は応答の Content-Disposition にあれば読む (返るかは実物で未確認)。
+        /// </summary>
+        internal async Task<ContainerContent?> ReadContainerAsync(string table, string keyLiteral, string field)
+        {
+            var url = RecordUrl(table, keyLiteral) + "/" + Uri.EscapeDataString(field) + "/$value";
+            HttpResponseMessage response;
+            try
+            {
+                response = await SendAsync(() =>
+                {
+                    var request = new HttpRequestMessage(HttpMethod.Get, url);
+                    request.Headers.Accept.ParseAdd("*/*");
+                    return request;
+                }, true);
+            }
+            catch (FileMakerException e) when (e.Kind == FileMakerErrorKind.NotFound)
+            {
+                return null;
+            }
+            using (response)
+            {
+                if (response.StatusCode == HttpStatusCode.NoContent) return null;
+                var content = await response.Content.ReadAsByteArrayAsync();
+                if (content.Length == 0) return null;
+                var disposition = response.Content.Headers.ContentDisposition;
+                var fileName = disposition?.FileNameStar ?? disposition?.FileName;
+                if (fileName != null) fileName = fileName.Trim().Trim('"');
+                return new ContainerContent(content, response.Content.Headers.ContentType?.MediaType, string.IsNullOrWhiteSpace(fileName) ? null : fileName);
+            }
+        }
+
         // ---------------------------------------------------------------- スクリプト
 
         /// <summary>スクリプトの結果 (scriptResult)。Code が 0 以外ならスクリプトのエラー。</summary>

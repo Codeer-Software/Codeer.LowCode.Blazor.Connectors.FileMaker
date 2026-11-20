@@ -108,6 +108,7 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 | `GET /{db}/{表}?$apply=...` | 集計 (下記)。`{"@odata.context", "value":[{軸のフィールド..., 別名: 値}]}`。ページに分けない |
 | `GET /{db}/{表}/$count` | 件数だけ (`$filter` 可)。200・`text/plain`・本文は数字 (例 `12`) |
 | `GET /{db}/{表}(キー)` | 1 行 (`$select` 可)。無ければ 404 |
+| `GET /{db}/{表}(キー)/{オブジェクトフィールド}/$value` | オブジェクトフィールドの中身。200 + バイト列 (`Content-Type` は保存した種類・`Content-Disposition` なし)。空なら 204、行が無ければ 404、オブジェクトでないフィールドは 400。`Accept` が `application/octet-stream` だけなら中身でなくファイル名を `text/plain` で返します |
 | `POST /{db}/{表}` | 作成。201 + 作った行 + `Location` (主キーのある表は `{表}(キー)`、主キーの無い表は `{表}(ROWID=n)`)。`Prefer: return=minimal` なら 204・本文なし + `Location` / `OData-EntityId` (主キーのある表でも `{表}(ROWID=n)`) |
 | `PATCH /{db}/{表}(キー)` | 送ったフィールドだけ更新。200 + 更新後の行 (`return=minimal` なら 204)。行が無いときは下記 |
 | `DELETE /{db}/{表}(キー)` | 204。無ければ 404 |
@@ -121,6 +122,10 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 - `$top` が無いとき、または `--max-page-size` より大きいときは、上限の行数で切って `@odata.nextLink` (絶対 URL。`$skip` を進め、`$top` があれば残りの数にしたもの) を返します
 - `$count=true` の件数は `$filter` を当てたあと・`$top` / `$skip` の前の数です
 - `$orderby` の同じ値の行は作った順に並びます (毎回同じ順)。`$orderby` が無ければ作った順です
+- オブジェクトフィールドは既定の応答 (`$select` なし・作成と更新の応答) に入りません。`$select` / `$filter` / `$orderby` / `$apply` に書くと 400 です
+- オブジェクトフィールドへの書き込みは、作成・更新の JSON に Base64 の文字で書き、ファイル名と種類を注釈 `フィールド@com.filemaker.odata.Filename` / `フィールド@com.filemaker.odata.ContentType` で添えます。
+  名前が無ければ `Untitled.png`、種類が無ければ中身の先頭 (PNG・JPEG・GIF・TIFF・PDF。ほかは `application/octet-stream`) で決めます。`null` で空にします。
+  `""`・読めない Base64・ほかの注釈・オブジェクトでないフィールドの注釈・値の無い注釈は 400 です
 
 `$apply` で受け付けるのはコネクターが送る形だけです: `[filter(条件)/]groupby((f1,f2,...),aggregate(...))` か `[filter(条件)/]aggregate(...)`。
 `aggregate` の中は `f with 関数 as 別名` をカンマで並べたもので、関数は `sum` / `min` / `max` / `average` / `countdistinct` (`sum` / `average` は数字のフィールドだけ)。
@@ -280,13 +285,14 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 | `date` | `Edm.Date` | `"2026-03-04"` |
 | `time` | `Edm.TimeOfDay` | `"09:30:00"` |
 | `timestamp` | `Edm.DateTimeOffset` | `"2026-03-04T05:06:07Z"`。`+09:00` のような時差が付いても、時差は捨てて壁時計の値 (05:06:07) で持ちます。応答はいつも `Z` を付けて返します |
+| `container` | `Edm.Binary` | オブジェクトフィールド。rows では `{"filename": "a.png", "contentType": "image/png", "base64": "..."}` (`contentType` は省略可)。要求の本文では上の Base64 と注釈。主キー・`calculation`・`unique`・`valueList` にはできません |
 
 付いている `mock-data.json` は架空のサンプルです (`database` = `Sales`)。
 
 | 表 | 行 | 主キー | フィールド |
 |---|---|---|---|
 | `Customers` | 20 | `CustomerID` (テキスト・自動入力なし) | `会社名` (必須)・`Contact Name`・`Prefecture`・`Status` (値一覧 `顧客ステータス`)・`CreditLimit` (数字)・`IsActive` (数字 1/0)・`UpdatedAt` (タイムスタンプ) |
-| `Products` | 8 | `ProductCode` (テキスト) | `ProductName` (必須)・`Category` (値一覧 `商品分類`)・`UnitPrice`・`Discontinued` (数字 1/0)・`発売日` (日付) |
+| `Products` | 8 | `ProductCode` (テキスト) | `ProductName` (必須)・`Category` (値一覧 `商品分類`)・`UnitPrice`・`Discontinued` (数字 1/0)・`発売日` (日付)・`カタログ` (オブジェクト。`P-100` だけ小さな PNG) |
 | `Orders` | 25 | `OrderID` (数字・シリアル。1001〜1025) | `CustomerID` (必須)・`OrderDate` (日付・必須)・`Amount`・`Note`・`AmountWithTax` (計算 = `round(Amount * 1.1)`)・`Version` (楽観ロック用)・`Deleted` (論理削除用 1/0) |
 | `OrderLines` | 30 | `LineID` (テキスト・UUID) | `OrderID` (数字・必須)・`ProductCode`・`Quantity`・`UnitPrice`・`受け取り時刻` (時刻) |
 | `Staff` | 6 | `StaffID` (テキスト) | `Email` (一意。1 人は空欄)・`氏名` (必須)・`Role`・`IsActive` (数字 1/0) |
@@ -322,4 +328,7 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
   値一覧の名前に URL で特別な文字があるときの表の指し方・別のフィールドの値を使う値一覧・権限で値一覧が読めないときの応答も確かめていません
 - **スクリプト**: 応答の形 (`code` が数値か文字か・`resultParameter` の型)・スクリプトがエラーのときの HTTP のステータス・無いスクリプトの応答 (404 と `104`) は確かめていません。
   スクリプトのすること (`action`) はモックの決めごとで、FileMaker のスクリプトを動かすわけではありません
+- **オブジェクトフィールド**: 公式資料に沿って作りましたが、実物で確かめていません。`$metadata` の型 (版により `Edm.Binary` / `Edm.Stream`)・既定の応答に入らないこと・`$value` の `Content-Disposition` と空のときの応答 (204 は OData の規格から決めたもの)・
+  `null` で空になること・注釈の無いときの名前 (`Untitled.png`) と `Accept: application/octet-stream` の扱い (どちらも第三者の報告)・画像と PDF 以外の種類を受け付けるかは確かめていません。
+  バイト列での更新 (`PATCH {表}(キー)/{フィールド}`) には応えません (コネクターは送りません)。外部保存・参照で保存したオブジェクトはありません。`ROWMODID` はオブジェクトを書いたときも 1 増やします
 - **呼び出しの制限**: 同時接続数・送信量の制限は再現しません。障害 (5xx・切断・遅延) はテストから仕込んだときだけ起きます

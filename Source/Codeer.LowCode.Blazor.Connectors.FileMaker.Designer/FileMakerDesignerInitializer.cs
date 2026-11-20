@@ -18,12 +18,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Designer
         /// <summary>
         /// FileMaker のモジュールを設計するための AI 用の仕様ドキュメントを登録する (ai-refresh が _specs/FileMaker.md に書き出す)。
         /// デザイナのアプリの OnStartup で、base.OnStartup(e) より前に呼ぶ。
-        /// これを呼ぶと、<see cref="CreateDbAccessor"/> の IDbAccessor は FileMaker の表の定義を、プロジェクトのフォルダに保存したファイルから読む
+        /// これを呼ぶと、<see cref="CreateDbAccessor"/> の IDbAccessor は FileMaker の表の定義を、プロジェクトのサーバー専用ファイルに保存したファイルから読む
         /// (FileMaker に取りに行くのは Tools のメニューで更新したときだけ。headless の CLI でも同じ)。
         /// </summary>
         public static void Initialize(DesignerEnvironment designerEnvironment)
         {
             _environment = designerEnvironment;
+            //オブジェクトフィールドのフィールドをツールボックスに出す (本体は読み込み済みのアセンブリからフィールドの型を探す)
+            FileMakerFieldsInitializer.Initialize();
             var assembly = typeof(FileMakerDesignerInitializer).Assembly;
             foreach (var name in assembly.GetManifestResourceNames()
                          .Where(e => e.StartsWith(Prefix, StringComparison.Ordinal) && e.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
@@ -45,9 +47,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Designer
 
         /// <summary>
         /// デザイナ用の IDbAccessor (IDbAccessorFactory の実装で使う)。FileMaker 以外のデータソースは inner が受け持つ。
+        /// FileMaker の表の定義はプロジェクトのメタ情報のファイル (サーバー専用ファイル) から読む。プロジェクトを開いていなければ FileMaker の $metadata を読む。
         /// </summary>
         public static IDbAccessor CreateDbAccessor(IDbAccessor inner, IEnumerable<DataSource> dataSources)
-            => new FileMakerDbAccessor(inner, FileMakerConnection.FromDataSources(dataSources), GetProjectDirectory());
+        {
+            var directory = GetProjectDirectory();
+            return new FileMakerDbAccessor(inner, FileMakerConnection.FromDataSources(dataSources),
+                string.IsNullOrEmpty(directory) ? null : FileMakerMetadataFile.FromProject(directory));
+        }
 
         static string? GetProjectDirectory()
         {

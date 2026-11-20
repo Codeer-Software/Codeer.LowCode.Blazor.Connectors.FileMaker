@@ -18,6 +18,7 @@ namespace FileMaker.Mock
         public string? Authorization { get; init; }
         public string? Prefer { get; init; }
         public string? IfMatch { get; init; }
+        public string? Accept { get; init; }
 
         /// <summary>scheme://host[:port][/pathbase]。nextLink・Location・@odata.context の絶対 URL に使う。</summary>
         public string BaseUrl { get; init; } = "http://localhost";
@@ -28,6 +29,8 @@ namespace FileMaker.Mock
     {
         public int Status { get; init; }
         public string? Body { get; init; }
+        /// <summary>バイト列の本文 (オブジェクトフィールドの $value)。あれば Body の代わりに返す (ContentType に charset を付けない)。</summary>
+        public byte[]? BodyBytes { get; init; }
         public string ContentType { get; init; } = "application/json";
         public Dictionary<string, string> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
         public bool Abort { get; init; }
@@ -55,6 +58,9 @@ namespace FileMaker.Mock
 
         /// <summary>If-Match ヘッダー (無ければ null)。</summary>
         public string? IfMatch { get; init; }
+
+        /// <summary>Accept ヘッダー (無ければ null)。</summary>
+        public string? Accept { get; init; }
 
         public override string ToString() => $"{Method} {PathAndQuery}";
     }

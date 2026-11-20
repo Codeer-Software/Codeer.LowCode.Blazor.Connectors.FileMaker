@@ -1,6 +1,11 @@
+using Codeer.LowCode.Blazor.DataIO;
 using Codeer.LowCode.Blazor.DataIO.Db;
 using Codeer.LowCode.Blazor.DataIO.Db.Definition;
+using Codeer.LowCode.Blazor.DesignLogic;
+using Codeer.LowCode.Blazor.Repository;
+using Codeer.LowCode.Blazor.Repository.Data;
 using Codeer.LowCode.Blazor.Repository.Design;
+using Codeer.LowCode.Blazor.Repository.Match;
 using Codeer.LowCode.Blazor.SystemSettings;
 using System.Data;
 using System.Data.Common;
@@ -19,26 +24,34 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
     {
         readonly IDbAccessor _inner;
         readonly Dictionary<string, FileMakerConnection> _connections;
-        readonly string? _metadataDirectory;
+        readonly FileMakerMetadataFile? _metadataFile;
 
         /// <param name="inner">FileMaker 以外のデータソースを受け持つ IDbAccessor。</param>
         /// <param name="connections">FileMaker への接続 (<see cref="FileMakerConnection.FromDataSources"/>)。</param>
-        /// <param name="metadataDirectory">
-        /// 指定すると、表の定義をこのフォルダに保存したファイル (<see cref="FileMakerMetadataFile"/>) から答える (FileMaker に取りに行かない)。デザイナ用。
+        /// <param name="metadataFile">
+        /// 表の定義の出所。指定すると表の定義をこのファイルから読み、FileMaker に取りに行かない (ファイルに無い表は無い)。
+        /// デザイナは <see cref="FileMakerMetadataFile.FromProject"/>、Web アプリは <see cref="FileMakerMetadataFile.FromDeployedDesign"/>。
+        /// null なら最初の 1 回 FileMaker の $metadata を読み、接続が生きている間持つ。
         /// </param>
-        public FileMakerDbAccessor(IDbAccessor inner, IEnumerable<FileMakerConnection> connections, string? metadataDirectory = null)
+        public FileMakerDbAccessor(IDbAccessor inner, IEnumerable<FileMakerConnection> connections, FileMakerMetadataFile? metadataFile = null)
         {
             _inner = inner;
             _connections = connections.ToDictionary(e => e.Settings.Name);
-            _metadataDirectory = metadataDirectory;
+            _metadataFile = metadataFile;
         }
 
         FileMakerConnection? Find(string dataSourceName)
             => _connections.TryGetValue(dataSourceName, out var connection) ? connection : null;
 
-        //保存してある定義。ファイルから答えない設定なら null
-        List<FileMakerTableDefinition>? LoadSavedDefinitions(FileMakerConnection connection)
-            => string.IsNullOrEmpty(_metadataDirectory) ? null : FileMakerMetadataFile.Load(_metadataDirectory, connection.Settings.Name) ?? new();
+        //表の定義。表の定義を引くのはここだけ (ファイルを渡されたら FileMaker に取りに行かない)
+        Task<FileMakerTableDefinition> GetDefinitionAsync(FileMakerConnection connection, string table)
+        {
+            if (_metadataFile == null) return connection.GetTableDefinitionAsync(table);
+            var definition = _metadataFile.Load(connection.Settings.Name).FirstOrDefault(e => e.Name == table) ?? throw _metadataFile.TableNotFound(connection.Settings.Name, table);
+            return Task.FromResult(definition);
+        }
+
+        Func<string, Task<FileMakerTableDefinition>> DefinitionResolver(FileMakerConnection connection) => table => GetDefinitionAsync(connection, table);
 
         public DataSource? GetDataSource(string dataSource)
         {
@@ -160,7 +173,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         {
             var connection = Find(dataSourceName);
             if (connection == null) return await _inner.GetCustomTableDefinitionsAsync(dataSourceName);
-            if (LoadSavedDefinitions(connection) is { } saved) return saved.Select(e => e.ToTableDefinition()).ToList();
+            if (_metadataFile != null) return _metadataFile.Load(connection.Settings.Name).Select(e => e.ToTableDefinition()).ToList();
             return (await connection.GetTableDefinitionsAsync()).Select(e => e.ToTableDefinition()).ToList();
         }
 
@@ -168,14 +181,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         {
             var connection = Find(dataSourceName);
             if (connection == null) return await _inner.GetCustomTableDefinitionsAsync(dataSourceName, tableNames);
-            if (LoadSavedDefinitions(connection) is { } saved)
-            {
-                var definition = saved.FirstOrDefault(e => e.Name == tableNames);
-                if (definition == null)
-                    throw new FileMakerException($"Table '{tableNames}' is not in the saved FileMaker metadata of data source '{dataSourceName}'. Update the FileMaker metadata.");
-                return definition.ToTableDefinition();
-            }
-            return (await connection.GetTableDefinitionAsync(tableNames)).ToTableDefinition();
+            return (await GetDefinitionAsync(connection, tableNames)).ToTableDefinition();
         }
 
         // ---------------------------------------------------------------- 読み出し
@@ -187,11 +193,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return await QueryCoreAsync(connection, query, args.ToDictionary(e => e.Key, e => e.Value.Value));
         }
 
-        static async Task<List<IDictionary<string, object>>> QueryCoreAsync(FileMakerConnection connection, string query, Dictionary<string, object?> args)
+        async Task<List<IDictionary<string, object>>> QueryCoreAsync(FileMakerConnection connection, string query, Dictionary<string, object?> args)
         {
             if (ODataTranslator.IsAggregate(query))
-                return await ODataExecutor.AggregateAsync(connection, await ODataTranslator.TranslateAggregateAsync(query, args, connection.GetTableDefinitionAsync));
-            return await ODataExecutor.ReadAsync(connection, await ODataTranslator.TranslateSelectAsync(query, args, connection.GetTableDefinitionAsync));
+                return await ODataExecutor.AggregateAsync(connection, await ODataTranslator.TranslateAggregateAsync(query, args, DefinitionResolver(connection)));
+            return await ODataExecutor.ReadAsync(connection, await ODataTranslator.TranslateSelectAsync(query, args, DefinitionResolver(connection)));
         }
 
         //@odata.nextLink をたどって読む。limit があればその行数まで、maxRows を超えたらエラー (黙って切り捨てない)
@@ -222,7 +228,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             foreach (var row in sourceRows)
             {
                 if (row == null || !row.TryGetValue(join.SourceColumn, out var value) || value == null) continue;
-                var key = ODataTranslator.KeyText(value);
+                var key = JoinKey(value);
                 if (!seen.Add(key)) continue;
                 var literal = ODataTranslator.LiteralFor(destination.Kind, value);
                 if (literal != null) keys.Add((key, literal));
@@ -252,16 +258,24 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return sourceRows.Select(row =>
             {
                 if (row == null || !row.TryGetValue(join.SourceColumn, out var value) || value == null) return null;
-                return found.TryGetValue(ODataTranslator.KeyText(value), out var joined) ? joined : null;
+                return found.TryGetValue(JoinKey(value), out var joined) ? joined : null;
             }).ToList();
+
+            //突き合わせの文字は結合先の列の値と同じ書き方にする (日付の列に当てる 0:00 の日時は日付・日時の列に当てる日付は 0:00 の日時)
+            string JoinKey(object value) => ODataTranslator.KeyText(ODataTranslator.NormalizeFor(destination.Kind, value) ?? value);
         }
 
-        //OData の行 → 列名と .NET の値 (定義にある列だけ)
+        //OData の行 → 列名と .NET の値 (定義にある列だけ)。オブジェクトフィールドは読まないので、値はいつも「ファイルがあるかは分からない」
         internal static Dictionary<string, object?> ToValues(FileMakerTableDefinition definition, JsonElement row)
         {
             var values = new Dictionary<string, object?>(StringComparer.Ordinal);
             foreach (var column in definition.Columns)
             {
+                if (column.Kind == FileMakerColumnKind.Container)
+                {
+                    values[column.Name] = FileMakerContainers.UnknownValue;
+                    continue;
+                }
                 values[column.Name] = row.TryGetProperty(column.Name, out var element) ? ConvertResult(definition.Name, column, element) : null;
             }
             return values;
@@ -326,6 +340,79 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             throw new FileMakerException($"FileMaker returned a value that cannot be read as {expected} (table '{table}', field '{column.Name}'): '{raw}'.", FileMakerErrorKind.Unknown);
         }
 
+        // ---------------------------------------------------------------- オブジェクトフィールドのダウンロード
+
+        /// <summary>オブジェクトフィールドのフィールド (クライアント用パッケージの FileMakerContainerFieldDesign) の型の名前。このパッケージはクライアント用パッケージを参照しないので名前で見る。</summary>
+        internal const string ContainerFieldDesignTypeFullName = "Codeer.LowCode.Blazor.Connectors.FileMaker.FileMakerContainerFieldDesign";
+
+        /// <summary>
+        /// オブジェクトフィールドのフィールドのファイルを、現在の利用者の権限で読む (ホストのダウンロードの Controller から呼ぶ)。
+        /// 手順: モジュールがこのアクセサの FileMaker のデータソースで、フィールドがオブジェクトフィールドのフィールド (オブジェクトフィールドの列) で、Id のフィールドがキーの列であることを確かめる →
+        /// io の通常の読み出し (モジュール・行・フィールドの権限が効く) でそのレコードのそのフィールドを読む (読めないフィールドは本体がデータから外す) →
+        /// 本体が読んだ行のキーの値で FileMaker から中身を読む ({表}(キー)/{フィールド}/$value。クライアントの文字を URL に入れない) → 空でなければ名前と中身を返す。
+        /// どれかが満たせなければ null (理由は区別しない。失敗でも例外を投げない)。
+        /// </summary>
+        /// <param name="io">現在の利用者の ModuleDataIO。</param>
+        /// <param name="designData">io と同じデザイン。</param>
+        public async Task<FileMakerContainerFile?> GetContainerAsync(ModuleDataIO io, DesignData designData, string? moduleName, string? id, string? fieldName)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(moduleName) || string.IsNullOrEmpty(fieldName) || string.IsNullOrEmpty(id)) return null;
+
+                var module = designData.Modules.Find(moduleName);
+                if (module == null || string.IsNullOrEmpty(module.DataSourceName)) return null;
+                var connection = Find(module.DataSourceName);
+                if (connection == null) return null;
+                var field = module.Fields.FirstOrDefault(e => e.Name == fieldName);
+                if (field?.TypeFullName != ContainerFieldDesignTypeFullName) return null;
+                //型は名前で見たので、列の名前は公開のプロパティから読む
+                if (field.GetType().GetProperty("DbColumn")?.GetValue(field) is not string dbColumn || string.IsNullOrEmpty(dbColumn)) return null;
+                var definition = await GetDefinitionAsync(connection, module.DbTable);
+                if (definition.FindColumn(dbColumn)?.Kind != FileMakerColumnKind.Container || definition.KeyColumns.Count != 1) return null;
+                var idField = module.Fields.OfType<IdFieldDesign>().FirstOrDefault();
+                if (idField == null || idField.DbColumn != definition.KeyColumns[0]) return null;
+
+                var condition = new SearchCondition(moduleName)
+                {
+                    Condition = MultiMatchCondition.And(new FieldValueMatchCondition
+                    {
+                        SearchTargetVariable = idField.Name + ".Value",
+                        Comparison = MatchComparison.Equal,
+                        Value = MultiTypeValue.Create(id),
+                    }),
+                };
+                condition.SelectFields.Add(idField.Name);
+                condition.SelectFields.Add(fieldName);
+                var rows = (await io.GetListAsync(condition, 0)).Items;
+                if (rows.Count != 1 || !rows[0].Fields.TryGetValue(fieldName, out var data) || data is not ValueFieldDataBase<string>) return null;
+                //キーは本体が読んだ行の値 (クライアントの文字は使わない)。書き込みと同じキーの書式にする (文字は '...' で ' を重ねる・ROWID の書き方も同じ)
+                var keyText = rows[0].Fields.TryGetValue(idField.Name, out var idData) ? (idData as IdFieldData)?.Value : null;
+                if (string.IsNullOrEmpty(keyText)) return null;
+                var key = definition.KeyLiteral(keyText);
+                if (key == null) return null;
+
+                var content = await connection.ReadContainerAsync(module.DbTable, key, dbColumn);
+                if (content == null) return null;
+                return new FileMakerContainerFile(content.FileName ?? dbColumn + Extension(content.ContentType), content.Content);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        //ファイル名が分からないときの拡張子 (応答の種類から。OData のガイドが挙げる画像と PDF だけ)
+        static string Extension(string? contentType) => contentType?.ToLowerInvariant() switch
+        {
+            "image/png" => ".png",
+            "image/jpeg" => ".jpg",
+            "image/gif" => ".gif",
+            "image/tiff" => ".tif",
+            "application/pdf" => ".pdf",
+            _ => string.Empty,
+        };
+
         // ---------------------------------------------------------------- 書き込み
 
         public async Task<string> InsertAsync(string dataSourceName, string query, Dictionary<string, object?> args)
@@ -349,6 +436,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 var definition = await GetWritableDefinitionAsync(connection, update);
                 var body = CreateBody(definition, update.Values.Select(e => (e.Column, e.Parameter)), args, false);
                 var key = GetKeyLiteral(definition, update, args);
+                //送る列が無い (オブジェクトフィールドの読んだままの値だけ) なら書かない。行があるかだけ数えて返す
+                if (IsEmptyBody(body)) return await CountAsync(connection, update, args) == 0 ? 0 : 1;
                 if (!await ExistsAsync(connection, update, args)) return 0;
                 return await connection.UpdateAsync(update.Table, key, body) ? 1 : 0;
             }
@@ -382,9 +471,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             throw new FileMakerException("This operation is not supported for a FileMaker data source.");
         }
 
-        static async Task<string> InsertRowAsync(FileMakerConnection connection, ODataInsert insert, List<string> parameters, Dictionary<string, object?> args)
+        async Task<string> InsertRowAsync(FileMakerConnection connection, ODataInsert insert, List<string> parameters, Dictionary<string, object?> args)
         {
-            var definition = await connection.GetTableDefinitionAsync(insert.Table);
+            var definition = await GetDefinitionAsync(connection, insert.Table);
             if (!definition.IsWritable) throw CompositeKey(definition);
             var keyColumn = definition.KeyColumns[0];
             if (!string.IsNullOrEmpty(insert.ReturningColumn) && insert.ReturningColumn != keyColumn) throw IdNotKey(definition);
@@ -411,9 +500,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return ODataTranslator.KeyText(key);
         }
 
-        static async Task<FileMakerTableDefinition> GetWritableDefinitionAsync(FileMakerConnection connection, ODataWrite write)
+        async Task<FileMakerTableDefinition> GetWritableDefinitionAsync(FileMakerConnection connection, ODataWrite write)
         {
-            var definition = await connection.GetTableDefinitionAsync(write.Table);
+            var definition = await GetDefinitionAsync(connection, write.Table);
             if (!definition.IsWritable) throw CompositeKey(definition);
             if (write.KeyColumn != definition.KeyColumns[0]) throw IdNotKey(definition);
             return definition;
@@ -428,24 +517,33 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         static string GetKeyLiteral(FileMakerTableDefinition definition, ODataWrite write, Dictionary<string, object?> args)
         {
             var value = args.TryGetValue(write.KeyParameter, out var v) ? v : null;
-            var literal = value == null || (value is string s && s.Length == 0) ? null : ODataTranslator.LiteralFor(definition.FindColumn(write.KeyColumn)!.Kind, value);
+            var literal = value == null || (value is string s && s.Length == 0) ? null : definition.KeyLiteral(value);
             if (literal == null) throw new FileMakerException($"The key of the FileMaker record to write is missing or invalid (table '{definition.Name}').");
             return literal;
         }
 
         //キーのほかに条件 (楽観ロック・論理削除) が付いた書き込みは、条件に合う行があるかを先に数えて ($count) 確かめてから、キー指定で書く。
         //確かめてから書くまでの間に別の更新が入ることは防げない。$filter つきの PATCH / DELETE は公式にあるが、何行変わったかの返り方を実物で確かめるまで使わない
-        static async Task<bool> ExistsAsync(FileMakerConnection connection, ODataWrite write, Dictionary<string, object?> args)
+        async Task<bool> ExistsAsync(FileMakerConnection connection, ODataWrite write, Dictionary<string, object?> args)
         {
             if (!write.HasOtherConditions) return true;
+            return 0 < await CountAsync(connection, write, args);
+        }
+
+        //書き込みの where (キーと、楽観ロック・論理削除の条件) に合う行の数
+        async Task<decimal> CountAsync(FileMakerConnection connection, ODataWrite write, Dictionary<string, object?> args)
+        {
             var rows = await QueryCoreAsync(connection, $"select count(*) from \"{write.Table}\" where {write.WhereSql}", args);
             var count = rows.FirstOrDefault()?.Values.FirstOrDefault();
-            return count != null && 0 < Convert.ToDecimal(count, CultureInfo.InvariantCulture);
+            return count == null ? 0 : Convert.ToDecimal(count, CultureInfo.InvariantCulture);
         }
+
+        static bool IsEmptyBody(byte[] body) => body.Length == 2 && body[0] == (byte)'{' && body[1] == (byte)'}';
 
         /// <summary>
         /// 要求の本文。読み取り専用の列は、作成で値が null なら送らず、値があればエラー。更新の対象に入っていればエラー。
         /// 作成では値が null の列は (どの列も) 送らない。新しい行なので送らなければ空で、FileMaker の自動入力 (シリアル番号・UUID・作成日時など) が潰れない。
+        /// オブジェクトフィールドはほかの列と同じ本文に Base64 と注釈 (ファイル名・種類) で入る (<see cref="FileMakerContainers.Write"/>)。差し替え・消す以外の値は送らない。
         /// </summary>
         static byte[] CreateBody(FileMakerTableDefinition definition, IEnumerable<(string Column, string Parameter)> values, Dictionary<string, object?> args, bool isInsert)
         {
@@ -458,6 +556,15 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     var column = definition.FindColumn(name) ?? throw new FileMakerException($"Table '{definition.Name}' has no field '{name}' (or it is not published through OData).");
                     if (!args.TryGetValue(parameter, out var value)) throw new FileMakerException($"The value of parameter '{parameter}' is missing.");
                     if (value is DBNull) value = null;
+                    if (column.Kind == FileMakerColumnKind.Container)
+                    {
+                        //オブジェクトフィールドは差し替え・消すだけ送る (読んだままの値は送らない)。作成では消すものが無いので送らない
+                        var change = FileMakerContainers.ParseChange(definition.Name, name, value);
+                        if (change.Kind == FileMakerContainers.ChangeKind.None || (isInsert && change.Kind == FileMakerContainers.ChangeKind.Delete)) continue;
+                        if (column.IsReadOnly) throw new FileMakerException($"Field '{name}' of FileMaker table '{definition.Name}' is read-only (calculation, summary or record id) and cannot be written.");
+                        FileMakerContainers.Write(writer, name, change);
+                        continue;
+                    }
                     if (column.IsReadOnly)
                     {
                         if (isInsert && value == null) continue;

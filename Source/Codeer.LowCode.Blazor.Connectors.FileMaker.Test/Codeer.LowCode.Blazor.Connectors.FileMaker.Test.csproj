@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Codeer.LowCode.Blazor.Connectors.FileMaker.Server\Codeer.LowCode.Blazor.Connectors.FileMaker.Server.csproj" />
+    <ProjectReference Include="..\Codeer.LowCode.Blazor.Connectors.FileMaker\Codeer.LowCode.Blazor.Connectors.FileMaker.csproj" />
     <ProjectReference Include="..\FileMaker.Mock\FileMaker.Mock.csproj" />
   </ItemGroup>
 

@@ -157,8 +157,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 
     /// <summary>集計の SQL の式。</summary>
     abstract record AggregateExpression;
-    /// <summary>列 ("別名"."列")。</summary>
-    record AggregateColumn(string Alias, string Column) : AggregateExpression;
+    /// <summary>列 ("別名"."列")。Bucket があれば日付を期間に丸めた軸 (本体の日付の軸)。</summary>
+    record AggregateColumn(string Alias, string Column, DateBucketSpec? Bucket = null) : AggregateExpression;
+    /// <summary>
+    /// 日付を期間に丸める軸 (本体が書く PostgreSQL の date_trunc の式)。Unit は hour / day / week / month / quarter / year、
+    /// ShiftMinutes は丸める前に足す分 (UTC 保存の日時の時差)、FiscalMonths は年度の開始月までのずれ (年と四半期)。
+    /// </summary>
+    record DateBucketSpec(string Unit, int ShiftMinutes, int FiscalMonths);
     /// <summary>case when 列 is null then 1 else 0 end (空値を最後に並べる印)。</summary>
     record AggregateNullFlag(AggregateColumn Column) : AggregateExpression;
     /// <summary>case 列 when 'a' then 0 ... else n end (候補の順)。</summary>
@@ -406,6 +411,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         /// </summary>
         internal static string? LiteralFor(FileMakerColumnKind kind, object value)
         {
+            var normalized = NormalizeFor(kind, value);
+            if (normalized == null) return null;
+            value = normalized;
             switch (kind)
             {
                 case FileMakerColumnKind.Number:
@@ -417,6 +425,21 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 default:
                     return Literal(value);
             }
+        }
+
+        /// <summary>
+        /// 列の種類に合わせた値 (PostgreSQL が比べるときの型に寄せる)。日付の列には日時の値を日付にし、時刻のある日時は null (どの日付とも等しくない)。
+        /// 日時の列には日付の値を 0:00 の日時にする。ほかはそのまま。
+        /// </summary>
+        internal static object? NormalizeFor(FileMakerColumnKind? kind, object value)
+        {
+            if (kind == FileMakerColumnKind.Date && value is DateTime or DateTimeOffset)
+            {
+                var dateTime = value is DateTimeOffset offset ? offset.DateTime : (DateTime)value;
+                return dateTime.TimeOfDay == TimeSpan.Zero ? DateOnly.FromDateTime(dateTime) : null;
+            }
+            if (kind == FileMakerColumnKind.DateTime && value is DateOnly date) return date.ToDateTime(TimeOnly.MinValue);
+            return value;
         }
 
         /// <summary>突き合わせ・Id に使う値の文字 (数値は末尾の 0 を落とす: 1.0 と 1 を同じにする)。</summary>
@@ -547,30 +570,31 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             if (isSelectAll)
             {
                 foreach (var column in definition.Columns) read.Columns.Add(new ODataResultColumn { Key = column.Name, Alias = mainAlias, Column = column.Name });
-                //ROWID / ROWMODID は既定の応答に入らない ($select に書いたときだけ返る)。その列がある表は全部の列を書く
+                //ROWID / ROWMODID は既定の応答に入らない ($select に書いたときだけ返る)。その列がある表は全部の列を書く (オブジェクトフィールドは読まないので書かない)
                 if (definition.Columns.Any(e => e.Name is FileMakerTableDefinition.RowIdColumn or FileMakerTableDefinition.RowModIdColumn))
-                    read.SelectColumns.AddRange(definition.Columns.Select(e => e.Name));
+                    read.SelectColumns.AddRange(definition.Columns.Where(e => e.Kind != FileMakerColumnKind.Container).Select(e => e.Name));
             }
             else if (!isCount)
             {
                 foreach (var item in selectItems)
                 {
                     var q = 0;
-                    var column = ReadColumn(item, ref q, scope, sql);
+                    //結果の列にはオブジェクトフィールドを置ける (中身は読まない。値は FileMakerContainers.UnknownValue)
+                    var column = ReadColumn(item, ref q, scope, sql, allowContainer: true);
                     var key = column.Column;
                     if (q + 2 == item.Count && item[q].IsWord("as") && item[q + 1].IsIdentifier) key = item[q + 1].Text;
                     else if (q != item.Count) throw NotSupported(sql);
                     read.Columns.Add(new ODataResultColumn { Key = key, Alias = column.Alias, Column = column.Column });
                 }
-                //主表の $select: 結果の列と、結合の元にする列
-                foreach (var name in read.Columns.Where(e => e.Alias == mainAlias).Select(e => e.Column)
+                //主表の $select: 結果の列と、結合の元にする列。オブジェクトフィールドは書かない (一覧・詳細で中身を読まない。既定の応答にも入らない)
+                foreach (var name in read.Columns.Where(e => e.Alias == mainAlias && !IsContainer(definition, e.Column)).Select(e => e.Column)
                     .Concat(joins.Where(e => e.SourceAlias == mainAlias).Select(e => e.SourceColumn)))
                 {
                     if (!read.SelectColumns.Contains(name)) read.SelectColumns.Add(name);
                 }
                 foreach (var join in joins)
                 {
-                    foreach (var name in new[] { join.DestinationColumn }.Concat(read.Columns.Where(e => e.Alias == join.Alias).Select(e => e.Column))
+                    foreach (var name in new[] { join.DestinationColumn }.Concat(read.Columns.Where(e => e.Alias == join.Alias && !IsContainer(join.Definition, e.Column)).Select(e => e.Column))
                         .Concat(joins.Where(e => e.SourceAlias == join.Alias).Select(e => e.SourceColumn)))
                     {
                         join.AddSelectColumn(name);
@@ -731,8 +755,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return result;
         }
 
-        /// <summary>列の参照: "別名"."列" か "列" (主表)。別名はこの select から外側へ探す (exists の中から外側の表を指す相関)。</summary>
-        static (Scope Owner, string Alias, string Column) ReadColumnReference(List<SqlToken> tokens, ref int p, Scope scope, string sql)
+        /// <summary>
+        /// 列の参照: "別名"."列" か "列" (主表)。別名はこの select から外側へ探す (exists の中から外側の表を指す相関)。
+        /// オブジェクトフィールドは allowContainer (一覧の結果の列) のときだけ受け付ける (条件・並び・結合・集計には使えない)。
+        /// </summary>
+        static (Scope Owner, string Alias, string Column) ReadColumnReference(List<SqlToken> tokens, ref int p, Scope scope, string sql, bool allowContainer = false)
         {
             if (tokens.Count <= p || !tokens[p].IsIdentifier || IsKeyword(tokens[p])) throw NotSupported(sql);
             string alias, column;
@@ -752,22 +779,26 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 column = tokens[p].Text;
                 p++;
             }
-            CheckColumn(owner.Aliases[alias], column);
+            CheckColumn(owner.Aliases[alias], column, allowContainer);
             return (owner, alias, column);
         }
 
         //列の参照 (この select の表だけ)
-        static (string Alias, string Column) ReadColumn(List<SqlToken> tokens, ref int p, Scope scope, string sql)
+        static (string Alias, string Column) ReadColumn(List<SqlToken> tokens, ref int p, Scope scope, string sql, bool allowContainer = false)
         {
-            var (owner, alias, column) = ReadColumnReference(tokens, ref p, scope, sql);
+            var (owner, alias, column) = ReadColumnReference(tokens, ref p, scope, sql, allowContainer);
             if (owner != scope) throw NotSupported(sql);
             return (alias, column);
         }
 
-        static void CheckColumn(FileMakerTableDefinition definition, string column)
+        static void CheckColumn(FileMakerTableDefinition definition, string column, bool allowContainer = false)
         {
-            if (definition.FindColumn(column) == null) throw new FileMakerException($"Table '{definition.Name}' has no field '{column}' (or it is not published through OData).");
+            var found = definition.FindColumn(column) ?? throw new FileMakerException($"Table '{definition.Name}' has no field '{column}' (or it is not published through OData).");
+            if (found.Kind == FileMakerColumnKind.Container && !allowContainer)
+                throw new FileMakerException($"The container field '{column}' of FileMaker table '{definition.Name}' can only be read and written. It cannot be used in conditions, sorting, joins or aggregation.");
         }
+
+        static bool IsContainer(FileMakerTableDefinition definition, string column) => definition.FindColumn(column)?.Kind == FileMakerColumnKind.Container;
 
         static bool IsKeyword(SqlToken token)
             => token.Kind == SqlTokenKind.Word &&
@@ -923,6 +954,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 var name = Name(column);
                 var joined = alias != _scope.MainAlias;
                 var notNull = new TermNode($"{name} ne null");
+                var kind = (alias == owner.MainAlias ? owner.Definition : owner.Aliases.GetValueOrDefault(alias))?.FindColumn(column)?.Kind;
 
                 if (op.IsWord("is"))
                 {
@@ -958,7 +990,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                         }
                         else
                         {
-                            var term = new TermNode($"{name} eq {Literal(value)}");
+                            var term = Compare(name, "eq", kind, value!);
                             values.Add(joined ? LiftJoined(_scope, alias, term, And(notNull, new NotNode(term)), null) : term);
                         }
                         var separator = Next();
@@ -973,13 +1005,31 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 //パラメータが null の比較 (= / <> も含む) は SQL では unknown (is null / is not null は上で別に扱う)
                 var rightValue = Value(Next());
                 if (IsNull(rightValue)) return new UnknownNode();
-                var compare = new TermNode($"{name} {odataOperator} {Literal(rightValue)}");
+                var compare = Compare(name, odataOperator, kind, rightValue!);
                 if (!joined) return compare;
                 //OData の ne は null の行も真にしうるので、結合先では空でないことを明示する (SQL と同じ意味にする)
                 return LiftJoined(_scope, alias, odataOperator == "ne" ? And(notNull, compare) : compare, And(notNull, new NotNode(compare)), null);
             }
 
             static FilterNode And(FilterNode a, FilterNode b) => new AndNode(new List<FilterNode> { a, b });
+
+            //列と値の比較。日付の列と日時の値は PostgreSQL と同じく日付を 0:00 の日時として比べる
+            //(時刻のある値とは等しくならない・より大きいは翌日から・より小さいはその日まで)。日時の列と日付の値は値を 0:00 の日時にする
+            static FilterNode Compare(string name, string odataOperator, FileMakerColumnKind? kind, object value)
+            {
+                var normalized = NormalizeFor(kind, value);
+                if (normalized != null) return new TermNode($"{name} {odataOperator} {Literal(normalized)}");
+                var date = FormatDate(DateOnly.FromDateTime(value is DateTimeOffset offset ? offset.DateTime : (DateTime)value));
+                //等しい: 真になる行は無く、偽になるのは空でない行 (空の行は unknown。not や Not In の中でも空の行は合わない)
+                var equal = new TriNode(new ConstNode(false), new TermNode($"{name} ne null"));
+                return odataOperator switch
+                {
+                    "eq" => equal,
+                    "ne" => new NotNode(equal),
+                    "gt" or "ge" => new TermNode($"{name} gt {date}"),
+                    _ => new TermNode($"{name} le {date}"),
+                };
+            }
 
             static string? ToODataOperator(SqlToken op) => op.Kind == SqlTokenKind.Symbol ? op.Text switch
             {
@@ -1277,7 +1327,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         /// と、グループの数を数える select count(*) from (select 1 as "x" from ... group by ... having ...) x。
         /// 行を選ぶ定義 (WithinGroupsOf) は、結合の最後の inner join (同じ表の集計) 別名 on (列 = 別名."gN" or (列 is null and 別名."gN" is null)) and ... [on 1=1]。
         /// その集計の行数を数える select count(*) from ... inner join (...) ... where ... も受け付ける (別名なしの count(*) 1 つ)。
-        /// 日付の丸め (date_trunc など) は拒否する。
+        /// 軸は列か、本体の日付の軸の丸めの式 (<see cref="ReadGroupKey"/>。丸めはメモリで計算する)。ほかの日付の関数は拒否する。
         /// </summary>
         internal static async Task<ODataAggregate> TranslateAggregateAsync(string sql, IReadOnlyDictionary<string, object?> args, Func<string, Task<FileMakerTableDefinition>> getDefinition)
         {
@@ -1493,12 +1543,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     if (t.Count <= p || !t[p].IsIdentifier) throw NotSupported(sql);
                     return t[p++].Text;
                 }
-                var outer = ReadColumn(t, ref p, scope, sql);
+                var outer = ReadGroupKey(t, ref p, scope, sql);
                 Expect(e => e.IsSymbol("="));
                 var innerAlias = Inner();
                 Expect(e => e.IsWord("or"));
                 Expect(e => e.IsSymbol("("));
-                if (ReadColumn(t, ref p, scope, sql) != outer) throw NotSupported(sql);
+                if (ReadGroupKey(t, ref p, scope, sql) != outer) throw NotSupported(sql);
                 Expect(e => e.IsWord("is"));
                 Expect(e => e.IsWord("null"));
                 Expect(e => e.IsWord("and"));
@@ -1509,7 +1559,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 if (p != t.Count) throw NotSupported(sql);
                 //選ぶ集計の軸の列だけと突き合わせる
                 if (!plan.Items.Any(e => e.Alias == innerAlias && e.Expression is AggregateColumn)) throw NotSupported(sql);
-                within.On.Add((new AggregateColumn(outer.Alias, outer.Column), innerAlias));
+                within.On.Add((outer, innerAlias));
             }
             return within;
         }
@@ -1548,21 +1598,102 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return parts;
         }
 
-        static readonly string[] DateFunctions = { "date_trunc", "to_char", "interval", "extract", "date_part", "make_date" };
+        /// <summary>
+        /// 軸の式: 列か、本体の日付の軸 (AggregateSqlCreator の PostgreSQL の丸め) の式。受け付ける形は
+        /// date_trunc('hour' | 'day' | 'week' | 'month', C) と (date_trunc('quarter' | 'year', S)[ + interval 'F months'])。
+        /// C は 列 か (列 + interval 'N minutes')、S は C か (C - interval 'F months')。丸める列は日付か日時の列だけ。
+        /// </summary>
+        static AggregateColumn ReadGroupKey(List<SqlToken> t, ref int p, Scope scope, string sql)
+        {
+            bool At(int i, Func<SqlToken, bool> predicate) => i < t.Count && predicate(t[i]);
+            var wrapped = At(p, e => e.IsSymbol("(")) && At(p + 1, e => e.IsWord("date_trunc"));
+            if (!wrapped && !At(p, e => e.IsWord("date_trunc")))
+            {
+                var (alias, column) = ReadColumn(t, ref p, scope, sql);
+                return new AggregateColumn(alias, column);
+            }
+            var q = p;
+            void Expect(Func<SqlToken, bool> predicate)
+            {
+                if (!At(q, predicate)) throw NotSupported(sql);
+                q++;
+            }
+            //interval 'N 単位' の N
+            int Interval(string unit)
+            {
+                Expect(e => e.IsWord("interval"));
+                if (!At(q, e => e.Kind == SqlTokenKind.StringLiteral)) throw NotSupported(sql);
+                var parts = t[q++].Text.Split(' ');
+                if (parts.Length != 2 || parts[1] != unit || !int.TryParse(parts[0], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n)) throw NotSupported(sql);
+                return n;
+            }
 
-        /// <summary>日付を期間に丸める軸 (本体の日付の軸) の拒否。FileMaker の OData に日付の式が無い。</summary>
-        static FileMakerException DateBucketNotSupported()
-            => new("Grouping by a period of a date (day / week / month / quarter / year) is not supported for a FileMaker data source " +
-                   "because FileMaker OData has no date functions for aggregation. Add a calculation field for the period (for example the year and month) " +
-                   "to the FileMaker table and group by that field.");
+            if (wrapped) q++;
+            Expect(e => e.IsWord("date_trunc"));
+            Expect(e => e.IsSymbol("("));
+            if (!At(q, e => e.Kind == SqlTokenKind.StringLiteral)) throw NotSupported(sql);
+            var unit = t[q++].Text.ToLowerInvariant();
+            Expect(e => e.IsSymbol(","));
+
+            //S = C か (C - interval 'F months')、C = 列 か (列 + interval 'N minutes')
+            var shift = 0;
+            var fiscal = 0;
+            var opens = 0;
+            while (At(q, e => e.IsSymbol("("))) { q++; opens++; }
+            if (opens > 2) throw NotSupported(sql);
+            var (columnAlias, columnName) = ReadColumn(t, ref q, scope, sql);
+            for (var i = 0; i < opens; i++)
+            {
+                if (At(q, e => e.IsSymbol("+")) && i == 0)
+                {
+                    q++;
+                    shift = Interval("minutes");
+                }
+                else if (At(q, e => e.IsSymbol("-")))
+                {
+                    q++;
+                    fiscal = Interval("months");
+                    if (i != opens - 1) throw NotSupported(sql);
+                }
+                else throw NotSupported(sql);
+                Expect(e => e.IsSymbol(")"));
+            }
+            Expect(e => e.IsSymbol(")"));
+
+            if (unit is "hour" or "day" or "week" or "month")
+            {
+                if (wrapped || fiscal != 0) throw NotSupported(sql);
+            }
+            else if (unit is "quarter" or "year")
+            {
+                if (!wrapped) throw NotSupported(sql);
+                var back = 0;
+                if (At(q, e => e.IsSymbol("+")))
+                {
+                    q++;
+                    back = Interval("months");
+                }
+                if (back != fiscal || fiscal is < 0 or > 11) throw NotSupported(sql);
+                Expect(e => e.IsSymbol(")"));
+            }
+            else throw NotSupported(sql);
+
+            var definition = columnAlias == scope.MainAlias ? scope.Definition : scope.Aliases.GetValueOrDefault(columnAlias);
+            if (definition?.FindColumn(columnName)?.Kind is not (FileMakerColumnKind.Date or FileMakerColumnKind.DateTime))
+                throw new FileMakerException($"Only a date or timestamp field can be grouped by a period of a date (field '{columnName}').");
+            p = q;
+            return new AggregateColumn(columnAlias, columnName, new DateBucketSpec(unit, shift, fiscal));
+        }
 
         static AggregateExpression ParseAggregateExpression(List<SqlToken> tokens, Scope scope, string sql)
         {
-            if (tokens.Any(e => e.Kind == SqlTokenKind.Word && DateFunctions.Any(f => e.IsWord(f)))) throw DateBucketNotSupported();
             if (tokens.Count == 1 && tokens[0].Kind == SqlTokenKind.Number && tokens[0].Text == "1") return new AggregateConstant();
 
             var p = 0;
-            AggregateColumn Column()
+            //軸 (日付の丸めを含む)
+            AggregateColumn Column() => ReadGroupKey(tokens, ref p, scope, sql);
+            //集計する列 (丸めない)
+            AggregateColumn Measured()
             {
                 var (alias, column) = ReadColumn(tokens, ref p, scope, sql);
                 return new AggregateColumn(alias, column);
@@ -1613,7 +1744,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     return Done(new AggregateRank(column, codes, otherwise));
                 }
             }
-            if (tokens.Count >= 4 && tokens[0].Kind == SqlTokenKind.Word && tokens[1].IsSymbol("("))
+            if (tokens.Count >= 4 && tokens[0].Kind == SqlTokenKind.Word && !tokens[0].IsWord("date_trunc") && tokens[1].IsSymbol("("))
             {
                 var function = tokens[0].Text.ToLowerInvariant();
                 p = 2;
@@ -1626,11 +1757,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 else if (function == "count" && tokens[2].IsWord("distinct"))
                 {
                     p = 3;
-                    call = new AggregateFunctionCall("countdistinct", Column());
+                    call = new AggregateFunctionCall("countdistinct", Measured());
                 }
                 else if (function is "sum" or "avg" or "min" or "max")
                 {
-                    call = new AggregateFunctionCall(function, Column());
+                    call = new AggregateFunctionCall(function, Measured());
                 }
                 else
                 {

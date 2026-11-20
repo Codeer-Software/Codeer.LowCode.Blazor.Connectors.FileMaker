@@ -1,0 +1,131 @@
+@using System.Globalization
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Components.Web
+@using Codeer.LowCode.Blazor.Components
+@using Codeer.LowCode.Blazor.Components.Primitives
+@using Codeer.LowCode.Blazor.Repository.Design
+@inherits FieldComponentBase<FileMakerContainerField>
+
+@* スコープ付き CSS は使わない (ホスト・デザイナに CSS の結線を足さない)。見た目は Bootstrap のクラスとインラインのスタイル *@
+@if (Field.ModuleLayoutType == ModuleLayoutType.List)
+{
+  @* 一覧の行はファイルがあるかを読まないので、分かっているときの名前だけ *@
+  <span style="@TextStyle" title="@ListText">@ListText</span>
+}
+else
+{
+  var url = Field.GetDownloadUrl();
+  var pending = Field.Pending;
+  <div class="@Field.GetValidationClassName()" style="@TextStyle">
+    <div class="d-flex align-items-center flex-wrap" style="gap: 0.25rem; min-height: 1.75rem;">
+      <i class="bi bi-paperclip"></i>
+      @if (pending != null)
+      {
+        <span title="@pending.Name" style="overflow-wrap: anywhere;">@pending.Name</span>
+        <small class="text-muted">(@FormatSize(pending.Size))</small>
+        <span class="badge bg-info text-dark">@Text("未保存", "Unsaved")</span>
+      }
+      else if (Field.IsDeleted)
+      {
+        <span style="text-decoration: line-through;">@SavedText</span>
+        <span class="badge bg-danger">@Text("削除", "Delete")</span>
+      }
+      else if (url != null)
+      {
+        @* download を付ける (付けないと Blazor が画面の移動として扱う)。ファイル名はホストの応答の Content-Disposition *@
+        <a href="@url" download="" title="@SavedText" style="overflow-wrap: anywhere;">@SavedText</a>
+      }
+      else
+      {
+        <span class="text-muted">@(Field.HasSavedFile == true ? SavedText : Text("なし", "None"))</span>
+      }
+      @if (!IsViewMode)
+      {
+        @if (pending != null)
+        {
+          <button type="button" class="btn btn-sm btn-link text-danger p-0" disabled="@IsDisabled" title="@Text("取り消す", "Cancel")" @onclick="Field.ClearPendingAsync">
+            <i class="bi bi-x-lg"></i>
+          </button>
+        }
+        else if (Field.IsDeleted)
+        {
+          <button type="button" class="btn btn-sm btn-link p-0" disabled="@IsDisabled" title="@Text("削除を取り消す", "Undo delete")" @onclick="() => Field.SetDeletedAsync(false)">
+            <i class="bi bi-arrow-counterclockwise"></i>
+          </button>
+        }
+        else if (Field.CanDelete)
+        {
+          <button type="button" class="btn btn-sm btn-link text-danger p-0" disabled="@IsDisabled" title="@Text("削除する", "Delete")" @onclick="() => Field.SetDeletedAsync(true)">
+            <i class="bi bi-trash"></i>
+          </button>
+        }
+      }
+    </div>
+    @if (!IsViewMode)
+    {
+      <label class="btn btn-sm btn-outline-secondary mt-1 @(IsDisabled ? "disabled" : string.Empty)" title="@Text($"{Field.Design.MaxFileSizeMB} MB まで", $"Up to {Field.Design.MaxFileSizeMB} MB")">
+        <i class="bi bi-upload"></i> @Text("ファイルを選ぶ", "Select a file")
+        @* 選んだ後に作り直す (同じファイルを選び直しても変更が届くように) *@
+        <InputFile @key="_inputKey" class="d-none" disabled="@IsDisabled" OnChange="@SetFileAsync" />
+      </label>
+    }
+  </div>
+  <ValidationFeedback IsValid="@Field.IsValid" ErrorMessage="@Field.ErrorText" />
+}
+
+@code {
+  int _inputKey;
+
+  bool IsViewMode => Field.IsViewOnly;
+  bool IsDisabled => Field.IsEnabled == false;
+
+  string ListText => Field.Pending?.Name ?? (Field.IsDeleted ? string.Empty : Field.SavedFileName ?? string.Empty);
+
+  //保存されているファイルの表示 (名前は読み直さない保存の後だけ分かる)
+  string SavedText => Field.SavedFileName ?? Text("ダウンロード", "Download");
+
+  string? TextStyle
+  {
+    get
+    {
+      var style = string.Empty;
+      if (!string.IsNullOrEmpty(Field.Color)) style += $"color: {Field.Color};";
+      if (Field.FontSize != null) style += $"font-size: {Field.FontSize.Value.ToString(CultureInfo.InvariantCulture)}px;";
+      if (!string.IsNullOrEmpty(Field.FontFamily)) style += $"font-family: {Field.FontFamily};";
+      return style.Length == 0 ? null : style;
+    }
+  }
+
+  static string Text(string japanese, string english) => FileMakerContainerField.IsJapanese ? japanese : english;
+
+  static string FormatSize(long size)
+  {
+    if (size < 1024) return size.ToString(CultureInfo.InvariantCulture) + " B";
+    if (size < 1024 * 1024) return (size / 1024.0).ToString("0.#", CultureInfo.InvariantCulture) + " KB";
+    return (size / 1024.0 / 1024.0).ToString("0.#", CultureInfo.InvariantCulture) + " MB";
+  }
+
+  async Task SetFileAsync(InputFileChangeEventArgs e)
+  {
+    try
+    {
+      var file = e.File;
+      //上限を超えるファイルは中身を読まずに止める
+      if (Field.Design.MaxFileSizeBytes < file.Size)
+      {
+        Field.RejectTooLarge(file.Name);
+        return;
+      }
+      using var memory = new MemoryStream();
+      await using (var stream = file.OpenReadStream(Field.Design.MaxFileSizeBytes))
+      {
+        await stream.CopyToAsync(memory);
+      }
+      await Field.SetFileAsync(file.Name, file.ContentType, memory.ToArray());
+    }
+    finally
+    {
+      _inputKey++;
+    }
+  }
+}

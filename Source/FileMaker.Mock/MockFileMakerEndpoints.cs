@@ -27,7 +27,12 @@ namespace FileMaker.Mock
                 }
                 context.Response.StatusCode = response.Status;
                 foreach (var header in response.Headers) context.Response.Headers[header.Key] = header.Value;
-                if (response.Body != null)
+                if (response.BodyBytes != null)
+                {
+                    context.Response.ContentType = response.ContentType;
+                    await context.Response.Body.WriteAsync(response.BodyBytes);
+                }
+                else if (response.Body != null)
                 {
                     context.Response.ContentType = response.ContentType + "; charset=utf-8";
                     await context.Response.WriteAsync(response.Body, Encoding.UTF8);
@@ -67,6 +72,7 @@ namespace FileMaker.Mock
                 Authorization = http.Headers.Authorization.ToString(),
                 Prefer = http.Headers["Prefer"].Count == 0 ? null : http.Headers["Prefer"].ToString(),
                 IfMatch = http.Headers.IfMatch.Count == 0 ? null : http.Headers.IfMatch.ToString(),
+                Accept = http.Headers.Accept.Count == 0 ? null : http.Headers.Accept.ToString(),
                 BaseUrl = $"{http.Scheme}://{http.Host}{http.PathBase}",
             };
         }

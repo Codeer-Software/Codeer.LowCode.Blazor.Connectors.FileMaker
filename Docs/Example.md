@@ -49,7 +49,8 @@ Provider=FileMaker;Host=http://localhost:5082;Database=Sales;User=mock_user;Pass
 }
 ```
 
-表の定義と値一覧は `Design/filemaker.FileMaker.metadata.json` (モックの定義から作ったもの) から読みます。モックのデータのファイルを変えたときは、デザイナで Tools > FileMaker のメタ情報を更新 を実行します。
+表の定義と値一覧は `Design/ServerFiles/filemaker.FileMaker.metadata.json` (モックの定義から作ったもの) から読みます。デザイナもアプリも FileMaker (モック) には取りに行きません。
+モックのデータのファイルを変えたときは、デザイナで Tools > FileMaker のメタ情報を更新 を実行し、デザインをデプロイし直します (アプリは配られたデザインに入ったこのファイルを読みます)。
 
 ## 3. ログインするユーザーの DB を作る
 
@@ -63,6 +64,7 @@ LowCodeApp.Designer.exe sql Source/Example/Design --datasource Main --file Sourc
 ## 4. デザインを送る
 
 デザイナで `Source/Example/Design/app.clprj` を開き、デプロイします。`C:\Codeer.LowCode.Blazor.Local\Designs\FileMaker\App.zip` ができます。
+メタ情報のファイル (`ServerFiles/`) もこの中に入り、アプリはここから表の定義を読みます。前の版のサンプルでデプロイした App.zip にはこのファイルが無いので、デプロイし直してください。
 
 ## 5. アプリを起動する
 
@@ -88,7 +90,7 @@ dotnet run --project Source/Example/LowCodeApp.Server --launch-profile http
 | モジュール | 内容 |
 |---|---|
 | `Customer` (メニューの「顧客」) | FileMaker の `Customers`。主キーは人が決める顧客コード (Id を手入力)。日本語・空白を含むフィールド名、有効フラグ (1 / 0) |
-| `Product` (「商品」) | `Products`。主キーは商品コード (Id を手入力) |
+| `Product` (「商品」) | `Products`。主キーは商品コード (Id を手入力)。詳細の「カタログ」はオブジェクトフィールドのフィールド (`P-100` にだけファイルがある)。ダウンロード・ファイルを選んで保存・消す印を付けて保存を試せます |
 | `Order` (「受注」) | `Orders`。顧客へのリンク (会社名を表示)・計算フィールドの税込金額 (表示だけ)・楽観ロック (`Version`)・論理削除 (`Deleted`) と、明細の一覧。明細は受注の詳細の中で足す・直す・消すことができます |
 | `OrderLine` | 受注の明細 `OrderLines`。受注へのリンクと、商品を候補にした選択。メニューには出しません |
 | `Staff` (「担当者」) | `Staff` |
@@ -100,6 +102,9 @@ dotnet run --project Source/Example/LowCodeApp.Server --launch-profile http
 そのほかの見本:
 
 - 受注の一覧に顧客の会社名 (リンク越しの項目 `Customer.CompanyName`) を出し、会社名で検索・並べ替えます (並びはページフレームの受注のリンクの設定)
+- オブジェクトフィールドのダウンロードの口は `LowCodeApp.Server/Controllers/FileMakerContainersController.cs` (中で `FileMakerDbAccessor.GetContainerAsync`)。
+  フィールドの型は `LowCodeApp.Client.Shared` が参照する `Codeer.LowCode.Blazor.Connectors.FileMaker` にあり、`AppInfoService` (クライアント) と `Program.cs` (サーバー) で `FileMakerFieldsInitializer.Initialize()` を呼びます。
+  一覧・詳細ではファイルがあるかを読まないので、詳細には「ダウンロード」のリンクが出ます (ファイルが無ければ見つからない応答)
 - 顧客の「状態」は、FileMaker の値一覧 `顧客ステータス` を写した Enum (`Design/Enums/顧客ステータス.enum.json`) の選択です。画面には表示 (取引中など)、FileMaker には値 (Active など) が入ります
 
 DB とデザインの置き場所は `LowCodeApp.Server/appsettings.Development.json` (`ConnectionStrings:Main`・`DesignFileDirectory`) です。環境変数 `ConnectionStrings__Main`・`DesignFileDirectory` でも上書きできます。

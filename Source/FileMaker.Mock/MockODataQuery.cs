@@ -392,8 +392,16 @@ namespace FileMaker.Mock
 
         internal static string Quote(string name) => "\"" + name.Replace("\"", "\"\"") + "\"";
 
+        /// <summary>
+        /// $select・$filter・$orderby・$apply のフィールド。オブジェクトフィールドは 400 (資料に応答の形が無い。コネクターは書かない)。
+        /// </summary>
         internal static MockField ResolveField(MockTable table, string name)
-            => table.FindField(name) ?? throw new MockODataException("102", $"The field '{name}' does not exist in table '{table.Name}'.");
+        {
+            var field = table.FindField(name) ?? throw new MockODataException("102", $"The field '{name}' does not exist in table '{table.Name}'.");
+            if (field.Type == MockFieldType.Container)
+                throw MockODataException.Syntax($"This mock does not support the container field '{name}' in query options. Read it with {table.Name}(key)/{name}/$value.");
+            return field;
+        }
 
         /// <summary>$filter の構文木 → WHERE の断片。値は command のパラメータにする。</summary>
         public static string ToSql(MockFilterNode node, MockTable table, SqliteCommand command)

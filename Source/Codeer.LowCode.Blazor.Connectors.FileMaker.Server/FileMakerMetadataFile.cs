@@ -1,4 +1,6 @@
+using Codeer.LowCode.Blazor.DesignLogic;
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -6,15 +8,19 @@ using System.Text.Json.Serialization;
 namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 {
     /// <summary>
-    /// 表の定義 (メタ情報) を保存したファイル。デザイナはこのファイルから表の定義を読む (FileMaker に取りに行かない)。
-    /// データソースごとに 1 つ、デザインのプロジェクトのフォルダに置く (filemaker.&lt;データソース名&gt;.metadata.json)。接続の情報は入らない。
+    /// 表の定義 (メタ情報) と値一覧を保存したファイル (filemaker.&lt;データソース名&gt;.metadata.json)。デザインのプロジェクトのサーバー専用ファイルに置き、
+    /// デザインと一緒に配られる (App.zip に入る)。デザイナも Web アプリもこのファイルから表の定義を読む (FileMaker に取りに行かない)。
+    /// 接続の情報 (URL・アカウント・パスワード) は入らない。値一覧は画面を作るときの手がかり (実行時は読まない)。
     /// </summary>
-    public static class FileMakerMetadataFile
+    public sealed class FileMakerMetadataFile
     {
         class TableData
         {
             public string Name { get; set; } = string.Empty;
             public List<string> Keys { get; set; } = new();
+            /// <summary>FileMaker の主キーがあるのに ROWID をキーにした表 (行を 表(ROWID=n) で指す)。そうでなければ書かない。</summary>
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+            public bool RowIdByName { get; set; }
             public List<ColumnData> Columns { get; set; } = new();
         }
 
@@ -58,32 +64,62 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             Converters = { new JsonStringEnumConverter() },
         };
 
-        static readonly ConcurrentDictionary<string, (DateTime LastWriteTimeUtc, List<FileMakerTableDefinition> Tables)> _cache = new(StringComparer.OrdinalIgnoreCase);
         static readonly ConcurrentDictionary<string, SemaphoreSlim> _updateLocks = new(StringComparer.OrdinalIgnoreCase);
 
-        //テストで置き換えの途中の失敗を起こすための差し替え口 (一時ファイルに書いたあと、読み直す前に呼ぶ)
-        internal static Action<string>? AfterTemporaryFileWritten { get; set; }
-
-        public static string GetPath(string directory, string dataSourceName)
+        //読んだ定義 (場所とデータソースごと)。中身 (プロジェクト) か App.zip の更新日時と大きさ (配られたデザイン) が変わるまで使い回す。
+        //値は差し替えるだけで中を変えないので、読む側はロックなしで使える。同じ場所を同時に読み直すのは 1 つだけ (Entry のロック)
+        sealed class Entry
         {
-            var name = string.Concat(dataSourceName.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
-            return Path.Combine(directory, $"filemaker.{name}.metadata.json");
+            public object Sync { get; } = new();
+            public (object Stamp, List<FileMakerTableDefinition> Tables)? Loaded { get; set; }
         }
 
-        /// <summary>
-        /// FileMaker から $metadata を読み直して、ファイルに保存する。値一覧もシステム表から読んで入れる (読めなければ値一覧なしで保存する)。
-        /// 同じフォルダの一時ファイルに書いて読み直して確かめてから置き換える (途中で失敗しても前のファイルが残る)。同じデータソースの更新は直列にする。
-        /// </summary>
-        public static async Task UpdateAsync(FileMakerConnection connection, string directory)
+        static readonly ConcurrentDictionary<string, Entry> _cache = new(StringComparer.OrdinalIgnoreCase);
+
+        readonly string _directory;
+        readonly bool _isDeployedDesign;
+
+        FileMakerMetadataFile(string directory, bool isDeployedDesign)
         {
-            var path = GetPath(directory, connection.Settings.Name);
-            var updateLock = _updateLocks.GetOrAdd(Path.GetFullPath(path), _ => new SemaphoreSlim(1, 1));
+            //空は今のフォルダ (本体が App.zip を探す場所と同じ)
+            _directory = string.IsNullOrEmpty(directory) ? Directory.GetCurrentDirectory() : Path.GetFullPath(directory);
+            _isDeployedDesign = isDeployedDesign;
+        }
+
+        /// <summary>デザインのプロジェクトのファイル (デザイナ用)。</summary>
+        /// <param name="projectDirectory">デザインのプロジェクトのフォルダ。</param>
+        public static FileMakerMetadataFile FromProject(string projectDirectory) => new(projectDirectory, false);
+
+        /// <summary>配られたデザイン (App.zip) の中のファイル (Web アプリ用)。App.zip が差し替わると次の読み出しから新しい内容になる。</summary>
+        /// <param name="designFileDirectory">App.zip のあるフォルダ。</param>
+        public static FileMakerMetadataFile FromDeployedDesign(string designFileDirectory) => new(designFileDirectory, true);
+
+        //データソース名の文字 (日本語なども含む)・数字・_・-・. 以外は _ (OS に依らない。Windows のデザイナと Linux の Web アプリで同じ名前になる)
+        internal static string GetFileName(string dataSourceName)
+            => $"filemaker.{string.Concat(dataSourceName.Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.' ? c : '_'))}.metadata.json";
+
+        /// <summary>
+        /// FileMaker から $metadata を読み直して、プロジェクトのサーバー専用ファイルに保存する (次のデプロイでデザインと一緒に配られる)。
+        /// 値一覧もシステム表から読んで入れる (読めなければ値一覧なしで保存する)。
+        /// 読めなければファイルを変えない。書き終えてから置き換える (途中で失敗しても前のファイルが残る)。同じファイルの更新は直列にする。
+        /// </summary>
+        /// <param name="connection">FileMaker への接続。</param>
+        /// <param name="projectDirectory">デザインのプロジェクトのフォルダ。</param>
+        public static async Task UpdateAsync(FileMakerConnection connection, string projectDirectory)
+        {
+            var fileName = GetFileName(connection.Settings.Name);
+            var updateLock = _updateLocks.GetOrAdd(Path.Combine(Path.GetFullPath(projectDirectory), fileName), _ => new SemaphoreSlim(1, 1));
             await updateLock.WaitAsync();
             try
             {
                 var tables = await connection.ReloadTableDefinitionsAsync();
                 var valueLists = await connection.ReadValueListsAsync();
-                await SaveAsync(path, tables, valueLists);
+                var bytes = Serialize(tables, valueLists);
+                //書く内容を読み直して、同じ定義になることを確かめてから書く
+                var written = Parse(bytes, fileName);
+                if (written.Count != tables.Count || written.Sum(e => e.Columns.Count) != tables.Sum(e => e.Columns.Count))
+                    throw new FileMakerException($"The FileMaker metadata file '{fileName}' could not be written correctly.");
+                DesignDataFileManager.WriteProjectServerFile(projectDirectory, fileName, bytes);
             }
             finally
             {
@@ -91,7 +127,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             }
         }
 
-        static async Task SaveAsync(string path, List<FileMakerTableDefinition> tables, List<FileMakerConnection.ValueList>? valueLists)
+        static byte[] Serialize(List<FileMakerTableDefinition> tables, List<FileMakerConnection.ValueList>? valueLists)
         {
             var data = new FileData
             {
@@ -99,6 +135,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 {
                     Name = table.Name,
                     Keys = table.KeyColumns.ToList(),
+                    RowIdByName = table.RowIdByName,
                     Columns = table.Columns.Select(e => new ColumnData { Name = e.Name, Kind = e.Kind, ReadOnly = e.IsReadOnly, ValueList = e.ValueList }).ToList(),
                 }).ToList(),
                 ValueLists = valueLists?.OrderBy(e => e.Name, StringComparer.Ordinal).Select(list => new ValueListData
@@ -107,58 +144,75 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     Values = list.Values.Select(e => new ValueListItemData { Value = e.Value, DisplayText = e.DisplayText }).ToList(),
                 }).ToList(),
             };
-            var text = JsonSerializer.Serialize(data, _jsonOptions);
-
-            var temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-            try
-            {
-                await File.WriteAllTextAsync(temporary, text);
-                AfterTemporaryFileWritten?.Invoke(temporary);
-                //書けた内容を読み直して、同じ定義になることを確かめてから置き換える
-                var written = Parse(await File.ReadAllTextAsync(temporary), path);
-                if (written.Count != tables.Count || written.Sum(e => e.Columns.Count) != tables.Sum(e => e.Columns.Count))
-                    throw new FileMakerException($"The FileMaker metadata file '{Path.GetFileName(path)}' could not be written correctly.");
-                File.Move(temporary, path, true);
-            }
-            finally
-            {
-                if (File.Exists(temporary)) File.Delete(temporary);
-            }
+            return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(data, _jsonOptions));
         }
 
-        /// <summary>保存してある定義。ファイルが無ければ null。</summary>
-        internal static List<FileMakerTableDefinition>? Load(string directory, string dataSourceName)
+        /// <summary>このファイルの表の定義。ファイルが無ければ空。</summary>
+        internal List<FileMakerTableDefinition> Load(string dataSourceName)
         {
-            var path = GetPath(directory, dataSourceName);
-            if (!File.Exists(path)) return null;
-            var lastWriteTimeUtc = File.GetLastWriteTimeUtc(path);
-            if (_cache.TryGetValue(path, out var cached) && cached.LastWriteTimeUtc == lastWriteTimeUtc) return cached.Tables;
-            var tables = Parse(File.ReadAllText(path), path);
-            _cache[path] = (lastWriteTimeUtc, tables);
-            return tables;
+            var fileName = GetFileName(dataSourceName);
+            var entry = _cache.GetOrAdd((_isDeployedDesign ? "zip|" : "project|") + _directory + "|" + fileName, _ => new Entry());
+            lock (entry.Sync)
+            {
+                if (_isDeployedDesign)
+                {
+                    //App.zip の更新日時と大きさで差し替えを知る (読む前に取る。読む間に差し替わっても、次の読み出しで日時が違うので読み直す)
+                    var stamp = ZipStamp();
+                    if (entry.Loaded is { } loaded && loaded.Stamp.Equals(stamp)) return loaded.Tables;
+                    using var stream = DesignDataFileManager.GetServerFile(_directory, fileName);
+                    var tables = stream == null ? new List<FileMakerTableDefinition>() : Parse(stream.ToArray(), fileName);
+                    entry.Loaded = (stamp, tables);
+                    return tables;
+                }
+                else
+                {
+                    //プロジェクトのファイルは中身で比べる (小さいファイルなので読むのは毎回。解釈は変わったときだけ)
+                    var bytes = DesignDataFileManager.ReadProjectServerFile(_directory, fileName);
+                    var content = bytes == null ? string.Empty : Convert.ToBase64String(bytes);
+                    if (entry.Loaded is { } loaded && loaded.Stamp.Equals(content)) return loaded.Tables;
+                    var tables = bytes == null ? new List<FileMakerTableDefinition>() : Parse(bytes, fileName);
+                    entry.Loaded = (content, tables);
+                    return tables;
+                }
+            }
         }
 
-        static List<FileMakerTableDefinition> Parse(string text, string path)
+        //App.zip の名前は本体の配置の決まり (DesignDataFileManager が読む <フォルダ>/App.zip)
+        (bool Exists, DateTime LastWriteTimeUtc, long Length) ZipStamp()
+        {
+            var zip = new FileInfo(Path.Combine(_directory, "App.zip"));
+            return zip.Exists ? (true, zip.LastWriteTimeUtc, zip.Length) : (false, default, 0);
+        }
+
+        /// <summary>表がファイルに無いときのエラー (どこを直せばよいかを入れる)。</summary>
+        internal FileMakerException TableNotFound(string dataSourceName, string table)
+            => new(_isDeployedDesign
+                ? $"Table '{table}' is not in the FileMaker metadata ({GetFileName(dataSourceName)}) of the deployed design. Update the FileMaker metadata in the designer and deploy the design again."
+                : $"Table '{table}' is not in the FileMaker metadata ({GetFileName(dataSourceName)}) of the design project. Update the FileMaker metadata (Tools menu of the designer).",
+                FileMakerErrorKind.NotFound);
+
+        static List<FileMakerTableDefinition> Parse(byte[] bytes, string fileName)
         {
             FileData? data;
             try
             {
-                data = JsonSerializer.Deserialize<FileData>(text, _jsonOptions);
+                data = JsonSerializer.Deserialize<FileData>(bytes, _jsonOptions);
             }
             catch (JsonException e)
             {
-                throw new FileMakerException($"The FileMaker metadata file '{Path.GetFileName(path)}' cannot be read. Update the FileMaker metadata again.", FileMakerErrorKind.NotSupported, e);
+                throw new FileMakerException($"The FileMaker metadata file '{fileName}' cannot be read. Update the FileMaker metadata again.", FileMakerErrorKind.NotSupported, e);
             }
             var tables = new List<FileMakerTableDefinition>();
             foreach (var table in data?.Tables ?? new())
             {
-                if (!FileMakerTableDefinition.IsUsableTableName(table.Name)) continue;
-                var definition = new FileMakerTableDefinition { Name = table.Name };
-                foreach (var column in table.Columns.Where(e => FileMakerTableDefinition.IsUsableColumnName(e.Name)))
+                //手で直したファイルの null (要素・Columns・Keys) は無いものとして読む
+                if (table == null || !FileMakerTableDefinition.IsUsableTableName(table.Name)) continue;
+                var definition = new FileMakerTableDefinition { Name = table.Name, RowIdByName = table.RowIdByName };
+                foreach (var column in (table.Columns ?? new()).Where(e => e != null && FileMakerTableDefinition.IsUsableColumnName(e.Name)))
                 {
                     definition.Columns.Add(new FileMakerColumnDefinition { Name = column.Name, Kind = column.Kind, IsReadOnly = column.ReadOnly, ValueList = column.ValueList });
                 }
-                definition.KeyColumns.AddRange(table.Keys.Count == 0 ? new() { FileMakerTableDefinition.RowIdColumn } : table.Keys);
+                definition.KeyColumns.AddRange(table.Keys == null || table.Keys.Count == 0 ? new() { FileMakerTableDefinition.RowIdColumn } : table.Keys);
                 tables.Add(definition);
             }
             return tables;

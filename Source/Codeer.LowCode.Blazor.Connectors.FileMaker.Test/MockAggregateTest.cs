@@ -284,20 +284,209 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(result.Rows, Is.Empty);
         }
 
-        [TestCase(DateBucket.Month)]
-        [TestCase(DateBucket.Year)]
-        [TestCase(DateBucket.Day)]
-        public void 日付の期間での集計は要求を送る前に拒否する(DateBucket bucket)
+        // ---------------------------------------------------------------- 日付の期間の軸
+
+        //期間の開始 (PostgreSQL の date_trunc と同じ意味を、実装とは別の書き方で): 週は月曜・年と四半期は年度の開始月から 12 か月・3 か月ごと
+        static DateOnly PeriodStart(DateOnly date, DateBucket bucket, int fiscalYearStartMonth)
+        {
+            switch (bucket)
+            {
+                case DateBucket.Day:
+                    return date;
+                case DateBucket.Week:
+                    while (date.DayOfWeek != DayOfWeek.Monday) date = date.AddDays(-1);
+                    return date;
+                case DateBucket.Month:
+                    return new DateOnly(date.Year, date.Month, 1);
+                default:
+                    var step = bucket == DateBucket.Quarter ? 3 : 12;
+                    var start = new DateOnly(date.Year, date.Month, 1);
+                    while ((start.Month - fiscalYearStartMonth + 12) % step != 0) start = start.AddMonths(-1);
+                    return start;
+            }
+        }
+
+        [TestCase(DateBucket.Day, 1)]
+        [TestCase(DateBucket.Week, 1)]
+        [TestCase(DateBucket.Month, 1)]
+        [TestCase(DateBucket.Quarter, 1)]
+        [TestCase(DateBucket.Year, 1)]
+        [TestCase(DateBucket.Quarter, 2)]
+        [TestCase(DateBucket.Year, 4)]
+        public async Task 日付の期間で集計すると本体がDBで集計したのと同じ値と並び(DateBucket bucket, int fiscalYearStartMonth)
         {
             var condition = new AggregateCondition("Order");
-            condition.Groups.Add(new DateGroup { Variable = "OrderDate.Value", Bucket = bucket });
+            condition.Groups.Add(new DateGroup { Variable = "OrderDate.Value", Bucket = bucket, FiscalYearStartMonth = fiscalYearStartMonth });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Sum, Variable = "Amount.Value" });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Max, Variable = "Amount.Value" });
+
+            var result = await AggregateAsync(condition);
+
+            var expected = Orders.GroupBy(e => PeriodStart((DateOnly)e.Value("OrderDate")!, bucket, fiscalYearStartMonth))
+                .OrderBy(g => g.Key)
+                .Select(g => (Key: g.Key, Count: (decimal?)g.Count(), Sum: Sum(g.Select(e => e.Number("Amount"))), Max: g.Max(e => e.Number("Amount")))).ToList();
+            Assert.That(expected.Count, Is.GreaterThan(1));
+            //鍵は期間の開始の日付 (本体が日付にする)・並びは軸の昇順
+            Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(expected.Select(e => (object)e.Key)));
+            Assert.That(result.Rows.Select(e => (e.Number(0), e.Number(1), e.Number(2))), Is.EqualTo(expected.Select(e => (e.Count, e.Sum, e.Max))));
+            Assert.That(result.GroupCount, Is.EqualTo(expected.Count));
+            //件数・合計・最大は FileMaker で丸める前の日付ごとに集計して (groupby)、メモリで期間にまとめ直す
+            var apply = ApplyRequests("Orders");
+            Assert.That(apply, Is.Not.Empty);
+            Assert.That(apply[0].Apply, Does.StartWith("groupby((OrderDate),aggregate(OrderID with countdistinct as "));
+            Assert.That(_h.ListRequests("Orders").Where(e => !e.Query.ContainsKey("$apply")), Is.Empty);
+        }
+
+        [Test]
+        public async Task 日付の期間の平均と重複なしの件数は行を読んでメモリで集計する()
+        {
+            var condition = new AggregateCondition("Order");
+            condition.Groups.Add(new DateGroup { Variable = "OrderDate.Value", Bucket = DateBucket.Month });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Avg, Variable = "Amount.Value" });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.CountDistinct, Variable = "Customer.Value" });
+            condition.SortConditions.Add(new AggregateSort { Target = AggregateSortTarget.Group, Index = 0, IsDescending = true });
+
+            var result = await AggregateAsync(condition);
+
+            var expected = Orders.GroupBy(e => PeriodStart((DateOnly)e.Value("OrderDate")!, DateBucket.Month, 1))
+                .OrderByDescending(g => g.Key)
+                .Select(g => (Key: g.Key, Avg: g.Any(e => e.Number("Amount") != null) ? g.Where(e => e.Number("Amount") != null).Average(e => e.Number("Amount")) : null,
+                    Customers: (decimal?)g.Select(e => e.Text("CustomerID")).Where(e => e != null).Distinct().Count())).ToList();
+            Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(expected.Select(e => (object)e.Key)));
+            Assert.That(result.Rows.Select(e => (e.Number(0), e.Number(1))), Is.EqualTo(expected.Select(e => (e.Avg, e.Customers))));
+            Assert.That(ApplyRequests("Orders"), Is.Empty);
+        }
+
+        [TestCase(false, 0)]
+        [TestCase(true, 540)]
+        [TestCase(true, -300)]
+        public async Task 日時の時と日の期間はUTC保存なら時差を足してから丸める(bool saveAsUtc, int offsetMinutes)
+        {
+            await _h.DisposeAsync();
+            _h = await MockHarness.StartAsync(editDesign: d =>
+            {
+                var field = (Codeer.LowCode.Blazor.Repository.Design.DateTimeFieldDesign)d.Modules.Find("AuditLog")!.Fields.Single(e => e.Name == "EventTime");
+                field.SaveAsUtc = saveAsUtc;
+            });
+            foreach (var bucket in new[] { DateBucket.Hour, DateBucket.Day })
+            {
+                var condition = new AggregateCondition("AuditLog") { UtcOffsetMinutes = offsetMinutes };
+                condition.Groups.Add(new DateGroup { Variable = "EventTime.Value", Bucket = bucket });
+                condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+
+                var result = await AggregateAsync(condition);
+
+                var shift = saveAsUtc ? offsetMinutes : 0;
+                var expected = _h.Rows("AuditLog").Select(e => ((DateTime)e.Value("EventTime")!).AddMinutes(shift))
+                    .GroupBy(e => bucket == DateBucket.Hour ? new DateTime(e.Year, e.Month, e.Day, e.Hour, 0, 0) : e.Date)
+                    .OrderBy(g => g.Key).ToList();
+                //時は日時、日は日付 (本体が期間の種類で型を決める)
+                Assert.That(result.Rows.Select(e => e.Key(0)),
+                    Is.EqualTo(expected.Select(g => bucket == DateBucket.Hour ? (object)g.Key : DateOnly.FromDateTime(g.Key))), bucket.ToString());
+                Assert.That(result.Rows.Select(e => e.Number(0)), Is.EqualTo(expected.Select(g => (decimal?)g.Count())), bucket.ToString());
+            }
+        }
+
+        [Test]
+        public async Task 日付の期間の軸が空の行は空のグループになり最後に並ぶ()
+        {
+            var condition = new AggregateCondition("Product");
+            condition.Groups.Add(new DateGroup { Variable = "ReleaseDate.Value", Bucket = DateBucket.Year });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Sum, Variable = "UnitPrice.Value" });
+
+            var result = await AggregateAsync(condition);
+
+            var products = _h.Rows("Products");
+            Assert.That(products.Count(e => e.Value("発売日") == null), Is.EqualTo(1));
+            //PostgreSQL と同じく空の軸は昇順で最後 (本体の空値の印で並べる)
+            var expected = products.GroupBy(e => e.Value("発売日") is DateOnly d ? new DateOnly(d.Year, 1, 1) : (DateOnly?)null)
+                .OrderBy(g => g.Key == null ? 1 : 0).ThenBy(g => g.Key)
+                .Select(g => (Key: (object?)g.Key, Count: (decimal?)g.Count(), Sum: Sum(g.Select(e => e.Number("UnitPrice"))))).ToList();
+            Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(expected.Select(e => e.Key)));
+            Assert.That(result.Rows.Select(e => (e.Number(0), e.Number(1))), Is.EqualTo(expected.Select(e => (e.Count, e.Sum))));
+            Assert.That(result.Rows.Last().Key(0), Is.Null);
+            Assert.That(result.GroupCount, Is.EqualTo(expected.Count));
+        }
+
+        //UTC 保存のタイムスタンプ: 時差を足すと日・月・四半期・年・年度の境目をまたぐ時刻 (日曜 20:00 + 9 時間 = 月曜など)
+        static readonly DateTime[] BoundaryTimes =
+        {
+            new(2026, 3, 31, 20, 0, 0), new(2026, 1, 1, 2, 0, 0), new(2025, 12, 31, 16, 0, 0), new(2026, 6, 30, 22, 0, 0),
+            new(2026, 4, 1, 3, 0, 0), new(2026, 3, 29, 20, 0, 0), new(2026, 3, 30, 2, 0, 0), new(2026, 9, 30, 23, 30, 0), new(2025, 12, 31, 10, 0, 0),
+        };
+
+        [Test]
+        public async Task タイムスタンプの週と月と四半期と年をUTCの時差と年度の開始月で丸める(
+            [Values(DateBucket.Week, DateBucket.Month, DateBucket.Quarter, DateBucket.Year)] DateBucket bucket,
+            [Values(540, -300)] int offsetMinutes,
+            [Values(1, 4)] int fiscalYearStartMonth)
+        {
+            await _h.DisposeAsync();
+            _h = await MockHarness.StartAsync(editDesign: d =>
+                ((Codeer.LowCode.Blazor.Repository.Design.DateTimeFieldDesign)d.Modules.Find("AuditLog")!.Fields.Single(e => e.Name == "EventTime")).SaveAsUtc = true);
+            foreach (var time in BoundaryTimes) _h.Mock.AddRow("AuditLog", new Dictionary<string, object?> { ["EventTime"] = time, ["Action"] = "Test" });
+            var condition = new AggregateCondition("AuditLog") { UtcOffsetMinutes = offsetMinutes };
+            condition.Groups.Add(new DateGroup { Variable = "EventTime.Value", Bucket = bucket, FiscalYearStartMonth = fiscalYearStartMonth });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+
+            var result = await AggregateAsync(condition);
+
+            var expected = _h.Rows("AuditLog").Select(e => PeriodStart(DateOnly.FromDateTime(((DateTime)e.Value("EventTime")!).AddMinutes(offsetMinutes)), bucket, fiscalYearStartMonth))
+                .GroupBy(e => e).OrderBy(g => g.Key).ToList();
+            Assert.That(expected.Count, Is.GreaterThan(1));
+            //週・月・四半期・年の鍵は日付 (本体が期間の種類で型を決める)
+            Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(expected.Select(g => (object)g.Key)));
+            Assert.That(result.Rows.Select(e => e.Number(0)), Is.EqualTo(expected.Select(g => (decimal?)g.Count())));
+            Assert.That(ApplyRequests("AuditLog").Single().Apply, Does.StartWith("groupby((EventTime),aggregate("));
+        }
+
+        [Test]
+        public async Task 日付の期間の軸を集計後の条件と上限と組み合わせる()
+        {
+            var condition = new AggregateCondition("Order") { LimitCount = 3 };
+            condition.Groups.Add(new DateGroup { Variable = "OrderDate.Value", Bucket = DateBucket.Quarter, FiscalYearStartMonth = 4 });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Sum, Variable = "Amount.Value" });
+            condition.Having.Add(new AggregateHaving { MeasureIndex = 1, Comparison = MatchComparison.GreaterThan, Value = 20000 });
+            condition.SortConditions.Add(new AggregateSort { Target = AggregateSortTarget.Measure, Index = 1, IsDescending = true });
+
+            var result = await AggregateAsync(condition);
+
+            var groups = Orders.GroupBy(e => PeriodStart((DateOnly)e.Value("OrderDate")!, DateBucket.Quarter, 4))
+                .Select(g => (Key: g.Key, Count: (decimal?)g.Count(), Sum: Sum(g.Select(e => e.Number("Amount")))))
+                .Where(e => e.Sum > 20000).OrderByDescending(e => e.Sum).ToList();
+            Assert.That(groups, Has.Count.GreaterThan(3));
+            Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(groups.Take(3).Select(e => (object)e.Key)));
+            Assert.That(result.Rows.Select(e => (e.Number(0), e.Number(1))), Is.EqualTo(groups.Take(3).Select(e => (e.Count, e.Sum))));
+            Assert.That(result.GroupCount, Is.EqualTo(groups.Count));
+            Assert.That(result.TotalCount, Is.EqualTo(Orders.Count));
+            Assert.That(result.IsLimited, Is.True);
+        }
+
+        [Test]
+        public async Task 日付の期間の上位の行だけを選んで集計する()
+        {
+            //月ごとの金額の合計の上位 2 か月の中で、月 × 顧客 の金額の合計
+            var top = new AggregateCondition("Order") { LimitCount = 2 };
+            top.Groups.Add(new DateGroup { Variable = "OrderDate.Value", Bucket = DateBucket.Month });
+            top.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Sum, Variable = "Amount.Value" });
+            top.SortConditions.Add(new AggregateSort { Target = AggregateSortTarget.Measure, Index = 0, IsDescending = true });
+            var condition = new AggregateCondition("Order") { WithinGroupsOf = top };
+            condition.Groups.Add(new DateGroup { Variable = "OrderDate.Value", Bucket = DateBucket.Month });
+            condition.Groups.Add(new ValueGroup { Variable = "Customer.Value" });
             condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Sum, Variable = "Amount.Value" });
 
-            var ex = Assert.ThrowsAsync<FileMakerException>(() => AggregateAsync(condition));
+            var result = await AggregateAsync(condition);
 
-            Assert.That(ex!.Kind, Is.EqualTo(FileMakerErrorKind.NotSupported));
-            Assert.That(ex.Message, Does.Contain("calculation field"));
-            Assert.That(_h.DataRequests, Is.Empty);
+            DateOnly Month(IReadOnlyDictionary<string, object?> e) => PeriodStart((DateOnly)e.Value("OrderDate")!, DateBucket.Month, 1);
+            var months = Orders.GroupBy(Month).Select(g => (g.Key, Sum: Sum(g.Select(e => e.Number("Amount")))))
+                .OrderBy(e => e.Sum == null ? 0 : 1).ThenByDescending(e => e.Sum).ThenBy(e => e.Key).Take(2).Select(e => e.Key).ToHashSet();
+            var expected = Orders.Where(e => months.Contains(Month(e))).GroupBy(e => (Month(e), e.Text("CustomerID")!))
+                .ToDictionary(g => g.Key, g => Sum(g.Select(e => e.Number("Amount"))));
+            Assert.That(expected.Keys.Select(e => e.Item1).Distinct().Count(), Is.EqualTo(2));
+            Assert.That(result.Rows.ToDictionary(e => ((DateOnly)e.Key(0)!, (string)e.Key(1)!), e => e.Number(0)), Is.EquivalentTo(expected));
         }
 
         [Test]

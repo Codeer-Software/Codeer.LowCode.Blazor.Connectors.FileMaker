@@ -408,6 +408,7 @@ namespace FileMaker.Mock
                     Body = string.IsNullOrEmpty(request.Body) ? null : request.Body,
                     Prefer = request.Prefer,
                     IfMatch = request.IfMatch,
+                    Accept = request.Accept,
                 });
             }
         }
@@ -614,6 +615,14 @@ namespace FileMaker.Mock
             //{表}/$count (件数だけ。text/plain)
             if (segments.Count == 3 && segments[2] == "$count" && keyText == null)
                 return method == "GET" ? CountRows(table, request) : MethodNotAllowed(request);
+            //{表}(キー)/{フィールド}/$value (オブジェクトフィールドの中身)
+            if (segments.Count == 4 && segments[3] == "$value" && keyText != null)
+            {
+                if (method != "GET") return MethodNotAllowed(request);
+                var (valueKeyField, valueKeyText) = ParseNamedKey(table, keyText);
+                if (valueKeyField == null) return Error(400, "960", $"This mock supports only ROWID=n as a named key ('{keyText}').");
+                return ReadContainerValue(table, valueKeyField, MockODataQuery.ParseKey(valueKeyText), segments[2], request);
+            }
             if (segments.Count != 2) return Unsupported(request);
 
             if (keyText == null)
@@ -626,15 +635,9 @@ namespace FileMaker.Mock
                 };
             }
             //キーは 'C-100' / 100 か、ROWID=11 (主キーのある表でも ROWID で指せる。作成の Location はこの形)
-            var keyField = table.Key;
-            if (!keyText.StartsWith('\'') && keyText.Contains('='))
-            {
-                var name = keyText[..keyText.IndexOf('=')].Trim();
-                if (name != MockField.RowIdName) return Error(400, "960", $"This mock supports only ROWID=n as a named key ('{keyText}').");
-                keyField = table.RowId;
-                keyText = keyText[(keyText.IndexOf('=') + 1)..];
-            }
-            var key = MockODataQuery.ParseKey(keyText);
+            var (keyField, keyLiteral) = ParseNamedKey(table, keyText);
+            if (keyField == null) return Error(400, "960", $"This mock supports only ROWID=n as a named key ('{keyText}').");
+            var key = MockODataQuery.ParseKey(keyLiteral);
             return method switch
             {
                 "GET" => ReadOne(table, keyField, key, request),
@@ -642,6 +645,42 @@ namespace FileMaker.Mock
                 "DELETE" => Delete(table, keyField, key, request),
                 _ => MethodNotAllowed(request),
             };
+        }
+
+        //キーの書式: 'C-100' / 100 は主キー、ROWID=11 は ROWID。ほかの名前付きのキーは (null, ...)
+        static (MockField? Field, string Literal) ParseNamedKey(MockTable table, string keyText)
+        {
+            if (keyText.StartsWith('\'') || !keyText.Contains('=')) return (table.Key, keyText);
+            var name = keyText[..keyText.IndexOf('=')].Trim();
+            if (name != MockField.RowIdName) return (null, keyText);
+            return (table.RowId, keyText[(keyText.IndexOf('=') + 1)..]);
+        }
+
+        /// <summary>
+        /// GET {表}(キー)/{フィールド}/$value。オブジェクトフィールドの中身を、保存した種類の Content-Type で返す (Content-Disposition は付けない。資料に無い)。
+        /// 空のフィールドは 204 (OData v4 の $value で値が null のとき)。Accept が application/octet-stream だけなら、中身でなくファイル名を text/plain で返す (第三者の資料の報告)。
+        /// オブジェクトでないフィールドは 400。
+        /// </summary>
+        MockResponse ReadContainerValue(MockTable table, MockField keyField, MockLiteral key, string fieldName, MockRequest request)
+        {
+            GetOptions(request);
+            var field = table.FindField(fieldName);
+            if (field == null) return Error(404, "102", $"The field '{fieldName}' does not exist in table '{table.Name}'.");
+            if (field.Type != MockFieldType.Container) return Error(400, "960", $"This mock supports $value only for container fields ('{fieldName}' is {field.EdmType}).");
+            var value = KeyValue(keyField, key);
+            object?[]? row;
+            lock (_lock)
+            {
+                var rowId = FindRowId(table, keyField, value);
+                row = rowId == null ? null : ReadRow(table, rowId.Value, new List<MockField> { field });
+            }
+            if (row == null) return RecordNotFound(table, keyField, key);
+            var container = MockValues.ReadContainer(row[0]);
+            if (container == null) return NoContent();
+            var accept = (request.Accept ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(e => e.Split(';')[0].Trim()).ToList();
+            if (accept.Count != 0 && accept.All(e => string.Equals(e, "application/octet-stream", StringComparison.OrdinalIgnoreCase)))
+                return new MockResponse { Status = 200, Body = container.Name, ContentType = "text/plain" };
+            return new MockResponse { Status = 200, BodyBytes = container.Content, ContentType = container.ContentType };
         }
 
         /// <summary>$ で始まるクエリを取り出す。allowed 以外・2 回目は 400。$ で始まらないものは無視する。</summary>
@@ -1018,8 +1057,47 @@ namespace FileMaker.Mock
             });
         }
 
-        /// <summary>本文 (JSON のオブジェクト) → 書くフィールドと値。@ で始まるキー (注釈) は無視する。</summary>
+        const string FilenameAnnotation = "@com.filemaker.odata.Filename";
+        const string ContentTypeAnnotation = "@com.filemaker.odata.ContentType";
+
+        /// <summary>
+        /// 本文 (JSON のオブジェクト) → 書くフィールドと値。@ で始まるキー (注釈) は無視する。
+        /// オブジェクトフィールドは Base64 の文字と、注釈 "フィールド@com.filemaker.odata.Filename" / "...ContentType" (Claris の OData のガイド「Create a record with a file in a container field」)。
+        /// ファイル名が無ければ "Untitled.png"・種類が無ければ中身の先頭から推し量る (第三者の資料)。null は空にする。"" と読めない Base64 は 400。
+        /// フィールド@ のほかの注釈・オブジェクトフィールドでないフィールドの注釈・値の無い注釈は 400。
+        /// </summary>
         static List<(MockField Field, object? Value)> ReadBody(MockTable table, string? body)
+        {
+            var (values, annotations) = ReadBodyCore(table, body);
+            foreach (var (fieldName, annotation) in annotations.Keys)
+            {
+                var field = table.FindField(fieldName) ?? throw new MockWriteException("102", $"The field '{fieldName}' does not exist in table '{table.Name}'.");
+                if (field.Type != MockFieldType.Container || annotation is not (FilenameAnnotation or ContentTypeAnnotation))
+                    throw new MockWriteException("960", $"The annotation '{fieldName}{annotation}' is not supported.");
+                if (!values.Any(e => e.Field == field)) throw new MockWriteException("960", $"The annotation '{fieldName}{annotation}' has no value of field '{fieldName}'.");
+            }
+            for (var i = 0; i < values.Count; i++)
+            {
+                var (field, value) = values[i];
+                if (field.Type != MockFieldType.Container || value == null) continue;
+                byte[] content;
+                try
+                {
+                    content = Convert.FromBase64String((string)value);
+                }
+                catch (FormatException)
+                {
+                    throw new MockWriteException("960", $"The value of container field '{field.Name}' is not valid Base64.");
+                }
+                if (content.Length == 0) throw new MockWriteException("960", $"The value of container field '{field.Name}' is empty.");
+                var name = annotations.GetValueOrDefault((field.Name, FilenameAnnotation)) ?? "Untitled.png";
+                var contentType = annotations.GetValueOrDefault((field.Name, ContentTypeAnnotation)) ?? MockValues.SniffContentType(content);
+                values[i] = (field, MockValues.StoreContainer(name, contentType, content));
+            }
+            return values;
+        }
+
+        static (List<(MockField Field, object? Value)> Values, Dictionary<(string Field, string Annotation), string> Annotations) ReadBodyCore(MockTable table, string? body)
         {
             JsonDocument document;
             try
@@ -1034,17 +1112,34 @@ namespace FileMaker.Mock
             {
                 if (document.RootElement.ValueKind != JsonValueKind.Object) throw new MockWriteException("960", "The request body must be a JSON object.");
                 var values = new List<(MockField, object?)>();
+                var annotations = new Dictionary<(string, string), string>();
                 foreach (var property in document.RootElement.EnumerateObject())
                 {
                     if (property.Name.StartsWith('@')) continue;
+                    var at = property.Name.IndexOf('@');
+                    if (0 < at)
+                    {
+                        //フィールドの注釈 (フィールド@名前)。値は文字
+                        if (property.Value.ValueKind != JsonValueKind.String || !annotations.TryAdd((property.Name[..at], property.Name[at..]), property.Value.GetString()!))
+                            throw new MockWriteException("960", $"The annotation '{property.Name}' must be a string given once.");
+                        continue;
+                    }
                     var field = table.FindField(property.Name) ?? throw new MockWriteException("102", $"The field '{property.Name}' does not exist in table '{table.Name}'.");
                     if (field.IsComputed) throw new MockWriteException("201", $"The field '{field.Name}' cannot be modified.");
                     if (values.Any(e => e.Item1 == field)) throw new MockWriteException("960", $"The field '{field.Name}' is given twice.");
+                    if (field.Type == MockFieldType.Container)
+                    {
+                        //Base64 の文字か null (読み解きは ReadBody)
+                        if (property.Value.ValueKind == JsonValueKind.Null) values.Add((field, null));
+                        else if (property.Value.ValueKind == JsonValueKind.String) values.Add((field, property.Value.GetString()!));
+                        else throw new MockWriteException("960", $"The value of container field '{field.Name}' must be a Base64 string or null.");
+                        continue;
+                    }
                     var value = MockValues.FromJson(field, property.Value, out var error);
                     if (error != null) throw new MockWriteException(MockValues.TypeErrorCode(field.Type), error);
                     values.Add((field, value));
                 }
-                return values;
+                return (values, annotations);
             }
         }
 

@@ -61,10 +61,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
             public Task<string> GetCurrentUserIdAsync() => Task.FromResult("U1");
         }
 
-        public FileMakerHarness(Action<FileMakerConnectionSettings>? edit = null)
+        /// <param name="metadataFile">表の定義の出所 (null なら $metadata を読む)。</param>
+        public FileMakerHarness(Action<FileMakerConnectionSettings>? edit = null, FileMakerMetadataFile? metadataFile = null)
         {
             Connection = TestConnections.Create(Fake, Delays, edit);
-            Accessor = new FileMakerDbAccessor(Inner, new[] { Connection });
+            Accessor = new FileMakerDbAccessor(Inner, new[] { Connection }, metadataFile);
             Design = CreateDesign();
             IO = new ModuleDataIO(Design, new Auth(), Accessor, null!);
         }

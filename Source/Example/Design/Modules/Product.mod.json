@@ -86,6 +86,19 @@
       "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.BooleanFieldDesign"
     },
     {
+      "Text": "",
+      "RelativeField": "Catalog",
+      "Name": "CatalogLabel",
+      "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.LabelFieldDesign"
+    },
+    {
+      "DbColumn": "カタログ",
+      "MaxFileSizeMB": 10,
+      "DisplayName": "カタログ",
+      "Name": "Catalog",
+      "TypeFullName": "Codeer.LowCode.Blazor.Connectors.FileMaker.FileMakerContainerFieldDesign"
+    },
+    {
       "Text": "保存",
       "Name": "SubmitButton",
       "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.SubmitButtonFieldDesign"
@@ -234,6 +247,26 @@
               {
                 "Layout": {
                   "FieldName": "Discontinued",
+                  "Name": "",
+                  "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.FieldLayoutDesign"
+                }
+              }
+            ]
+          },
+          {
+            "Columns": [
+              {
+                "Layout": {
+                  "FieldName": "CatalogLabel",
+                  "Name": "",
+                  "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.FieldLayoutDesign"
+                },
+                "Width": 130,
+                "VerticalAlignment": "Middle"
+              },
+              {
+                "Layout": {
+                  "FieldName": "Catalog",
                   "Name": "",
                   "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.FieldLayoutDesign"
                 }

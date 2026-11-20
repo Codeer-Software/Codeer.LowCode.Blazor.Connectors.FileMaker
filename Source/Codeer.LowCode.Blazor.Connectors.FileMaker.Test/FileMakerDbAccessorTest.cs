@@ -731,7 +731,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var tables = (await _h.Accessor.GetCustomTableDefinitionsAsync("FM"))!;
             Assert.That(tables.Select(e => e.Name), Is.EqualTo(new[] { "Customer", "Region", "Country", "Log", "OrderLine" }));
             var customer = (await _h.Accessor.GetCustomTableDefinitionsAsync("FM", "Customer"))!;
-            Assert.That(customer.Columns.Select(e => e.Name), Does.Contain("顧客 名").And.Not.Contain("Photo"));
+            Assert.That(customer.Columns.Select(e => e.Name), Does.Contain("顧客 名").And.Contain("Photo"));
             Assert.That(customer.Columns.All(e => e.IsNullable), Is.True);
             Assert.That(_h.Fake.Requests.Count(e => e.IsMetadata), Is.EqualTo(1));
         }
@@ -755,7 +755,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             {
                 await FileMakerMetadataFile.UpdateAsync(_h.Connection, directory);
                 _h.Fake.Requests.Clear();
-                var accessor = new FileMakerDbAccessor(_h.Inner, new[] { _h.Connection }, directory);
+                var accessor = new FileMakerDbAccessor(_h.Inner, new[] { _h.Connection }, FileMakerMetadataFile.FromProject(directory));
                 var customer = (await accessor.GetCustomTableDefinitionsAsync("FM", "Customer"))!;
                 Assert.That(customer.Columns.Select(e => e.Name), Does.Contain("CreditLimit"));
                 Assert.That(async () => await accessor.GetCustomTableDefinitionsAsync("FM", "Nothing"), Throws.InstanceOf<FileMakerException>().With.Message.Contains("Update the FileMaker metadata"));

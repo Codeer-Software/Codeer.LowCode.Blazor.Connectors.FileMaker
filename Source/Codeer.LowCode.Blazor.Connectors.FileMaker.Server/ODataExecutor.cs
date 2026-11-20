@@ -179,9 +179,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                         var literals = new List<KeyLiteral>();
                         foreach (var value in values)
                         {
-                            //列の種類で書けない値 (数字の列に文字など) はその列のどの行とも一致しない
-                            var literal = ODataTranslator.LiteralFor(kind, value);
-                            if (literal != null) literals.Add(new KeyLiteral(ODataTranslator.KeyText(value), literal));
+                            //列の種類で書けない値 (数字の列に文字・日付の列に時刻のある日時など) はその列のどの行とも一致しない。
+                            //突き合わせの文字も列の種類に寄せた値で作る (読んだ行の値と同じ型にする)
+                            var normalized = ODataTranslator.NormalizeFor(kind, value);
+                            var literal = normalized == null ? null : ODataTranslator.LiteralFor(kind, normalized);
+                            if (literal != null) literals.Add(new KeyLiteral(ODataTranslator.KeyText(normalized!), literal));
                         }
                         return literals.Count == 0 ? new ConstNode(false) : new ValuesNode(inSet.Column, literals);
                     }
@@ -489,7 +491,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 .Where(e => e.Alias != plan.MainAlias).ToList();
             var fineColumns = mainGroups.Concat(withinColumns.Where(e => e.Alias == plan.MainAlias).Select(e => e.Column))
                 .Concat(joinedColumns.Select(e => RootSourceColumn(plan, e.Alias))).Distinct().ToList();
-            var needMerge = joinedColumns.Any(e => plan.Groups.Contains(e)) || fineColumns.Any(e => !mainGroups.Contains(e));
+            //日付を期間に丸める軸は、丸める前の値で細かく分けてからメモリで丸めてまとめ直す (FileMaker の OData の集計に日付の関数が無い)
+            var needMerge = joinedColumns.Any(e => plan.Groups.Contains(e)) || fineColumns.Any(e => !mainGroups.Contains(e)) ||
+                            plan.Groups.Concat(withinColumns).Any(e => e.Bucket != null);
             var mainMeasures = plan.Measures.Where(e => e.Column != null && e.Column.Alias == plan.MainAlias).ToList();
             //結合先の列の合計・平均・重複なしの件数は行ごとに数える (細かく集計した値からは出せない) のでメモリで集計する
             var joinedRowMeasures = plan.Measures.Any(e => e.Column != null && e.Column.Alias != plan.MainAlias && e.Function is not ("min" or "max"));
@@ -605,7 +609,34 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         {
             object? value = null;
             member.Rows.GetValueOrDefault(column.Alias)?.TryGetValue(column.Column, out value);
-            return value;
+            return column.Bucket == null ? value : Truncate(value, column.Bucket);
+        }
+
+        /// <summary>
+        /// PostgreSQL の date_trunc と同じ丸め (結果は期間の開始の日時。日付の列は 0:00 の日時として丸める)。週は月曜始まり。
+        /// 時差と年度の月のずれは PostgreSQL の interval と同じく足し引きする (月の加減で日が無ければその月の末日)。
+        /// </summary>
+        internal static DateTime? Truncate(object? value, DateBucketSpec bucket)
+        {
+            DateTime c;
+            switch (value)
+            {
+                case null: return null;
+                case DateTime dateTime: c = dateTime; break;
+                case DateOnly date: c = date.ToDateTime(TimeOnly.MinValue); break;
+                default: throw new FileMakerException($"A value of '{value.GetType().Name}' cannot be grouped by a period of a date.");
+            }
+            c = c.AddMinutes(bucket.ShiftMinutes);
+            switch (bucket.Unit)
+            {
+                case "hour": return new DateTime(c.Year, c.Month, c.Day, c.Hour, 0, 0);
+                case "day": return c.Date;
+                case "week": return c.Date.AddDays(-(((int)c.DayOfWeek + 6) % 7));
+                case "month": return new DateTime(c.Year, c.Month, 1);
+            }
+            var s = c.AddMonths(-bucket.FiscalMonths);
+            var start = bucket.Unit == "quarter" ? new DateTime(s.Year, (s.Month - 1) / 3 * 3 + 1, 1) : new DateTime(s.Year, 1, 1);
+            return start.AddMonths(bucket.FiscalMonths);
         }
 
         static long Rank(AggregateRank rank, object? value)

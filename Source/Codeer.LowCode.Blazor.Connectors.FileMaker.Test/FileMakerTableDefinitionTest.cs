@@ -28,7 +28,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(customer.IsWritable, Is.True);
             Assert.That(customer.Columns.Select(e => e.Name), Is.EqualTo(new[]
             {
-                "CustomerID", "Name", "CreditLimit", "IsActive", "StartDate", "OpenTime", "LastModified", "RegionCode", "Deleted", "Total", "ROWID", "ROWMODID", "顧客 名",
+                "CustomerID", "Name", "CreditLimit", "IsActive", "StartDate", "OpenTime", "LastModified", "RegionCode", "Deleted", "Total", "Photo", "ROWID", "ROWMODID", "顧客 名",
             }));
         }
 
@@ -41,6 +41,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(log.Columns[0].Kind, Is.EqualTo(FileMakerColumnKind.Number));
             Assert.That(log.Columns[0].IsReadOnly, Is.True);
             Assert.That(log.IsWritable, Is.True);
+            //ROWID が主キーなので行は 表(n)
+            Assert.That((log.RowIdByName, log.KeyLiteral(5m)), Is.EqualTo((false, "5")));
         }
 
         [Test]
@@ -51,6 +53,17 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 """, """<EntitySet Name="T" EntityType="Ns.T" />"""));
             Assert.That(tables.Single().KeyColumns, Is.EqualTo(new[] { "ROWID" }));
             Assert.That(tables.Single().Columns.Count(e => e.Name == "ROWID"), Is.EqualTo(1));
+            //FileMaker の主キー (K) があるので、行は 表(ROWID=n) で指す
+            Assert.That((tables.Single().RowIdByName, tables.Single().KeyLiteral("7")), Is.EqualTo((true, "ROWID=7")));
+        }
+
+        [Test]
+        public void 主キーとしてROWIDを書いた表は表nで指す()
+        {
+            var tables = FileMakerTableDefinition.ParseEdmx(Edmx("""
+                <EntityType Name="T"><Key><PropertyRef Name="ROWID" /></Key><Property Name="Memo" Type="Edm.String" /></EntityType>
+                """, """<EntitySet Name="T" EntityType="Ns.T" />"""));
+            Assert.That((tables.Single().KeyColumns.Single(), tables.Single().RowIdByName), Is.EqualTo(("ROWID", false)));
         }
 
         [Test]
@@ -71,11 +84,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [TestCase("Edm.DateTimeOffset", "DateTime")]
         [TestCase("Edm.Guid", "String")]
         [TestCase("Edm.Unknown", "String")]
+        [TestCase("Edm.Binary", "Container")]
+        [TestCase("Edm.Stream", "Container")]
         public void 型の対応(string edmType, string kind)
             => Assert.That(FileMakerTableDefinition.GetKind(edmType), Is.EqualTo(Enum.Parse<FileMakerColumnKind>(kind)));
 
-        [TestCase("Edm.Stream")]
-        [TestCase("Edm.Binary")]
         [TestCase("Collection(Edm.String)")]
         public void 列にしない型(string edmType)
             => Assert.That(FileMakerTableDefinition.GetKind(edmType), Is.Null);
@@ -244,7 +257,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var tables = FileMakerTableDefinition.ParseEdmx(FileMakerShaped);
             Assert.That(tables.Select(e => e.Name), Is.EqualTo(new[] { "Items", "Purchase Orders", "Items_" }));
-            Assert.That(tables[0].Columns.Select(e => e.Name), Is.EqualTo(new[] { "ItemID", "Item Name", "Price", "WithTax", "Total", "SearchWord", "Modified" }));
+            Assert.That(tables[0].Columns.Select(e => e.Name), Is.EqualTo(new[] { "ItemID", "Item Name", "Price", "WithTax", "Total", "SearchWord", "Modified", "Photo" }));
             //型と同じ名前の表があっても、名前ではなく EntityType 属性の型を使う
             Assert.That(tables[2].Columns.Select(e => e.Name), Is.EqualTo(new[] { "ROWID", "Memo", "Amount" }));
         }

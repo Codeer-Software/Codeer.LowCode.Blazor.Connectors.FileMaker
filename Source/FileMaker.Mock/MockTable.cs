@@ -15,7 +15,15 @@ namespace FileMaker.Mock
         Time,
         /// <summary>タイムスタンプ (Edm.DateTimeOffset)</summary>
         Timestamp,
+        /// <summary>
+        /// オブジェクト (Edm.Binary。22.0.2 の公開 XML の形。版により Edm.Stream)。既定の応答に入らず、$select・$filter・$orderby・$apply には書けない。
+        /// 中身は {表}(キー)/{フィールド}/$value で読み、作成・更新の JSON に Base64 と注釈 (Filename・ContentType) で書く。
+        /// </summary>
+        Container,
     }
+
+    /// <summary>オブジェクトフィールドの中身。</summary>
+    public sealed record MockContainer(string Name, string ContentType, byte[] Content);
 
     /// <summary>主キーの自動入力。</summary>
     public enum MockAutoKey
@@ -82,6 +90,7 @@ namespace FileMaker.Mock
             MockFieldType.Date => "Edm.Date",
             MockFieldType.Time => "Edm.TimeOfDay",
             MockFieldType.Timestamp => "Edm.DateTimeOffset",
+            MockFieldType.Container => "Edm.Binary",
             _ => "Edm.String",
         };
 
@@ -125,8 +134,11 @@ namespace FileMaker.Mock
         public MockField? FindField(string name)
             => name == MockField.RowIdName ? RowId : name == MockField.RowModIdName ? RowModId : _fields.FirstOrDefault(e => e.Name == name);
 
-        /// <summary>$select が無いときに返すフィールド。ROWID / ROWMODID は入れない (実物と同じ。主キーの無い表でも)。</summary>
-        internal List<MockField> DefaultOutputFields() => _fields.ToList();
+        /// <summary>
+        /// $select が無いときに返すフィールド。ROWID / ROWMODID は入れない (実物と同じ。主キーの無い表でも)。
+        /// オブジェクトフィールドも入れない (Claris の OData のガイド: 既定ではオブジェクトと集計以外の全フィールドを返す)。
+        /// </summary>
+        internal List<MockField> DefaultOutputFields() => _fields.Where(e => e.Type != MockFieldType.Container).ToList();
     }
 
     /// <summary>連携用のアカウントのほかに、ログインに使えるアカウント。</summary>
@@ -398,6 +410,7 @@ namespace FileMaker.Mock
             {
                 var found = fields.FirstOrDefault(e => e.Name == keyName) ?? throw Fail($"表 '{name}' の key '{keyName}' がフィールドにありません。");
                 if (found.Calculation != null) throw Fail($"表 '{name}' の key '{keyName}' に計算フィールドは使えません。");
+                if (found.Type == MockFieldType.Container) throw Fail($"表 '{name}' の key '{keyName}' にオブジェクトフィールドは使えません。");
                 //主キーは必須・一意
                 key = new MockField(found.Name, found.Type, true, true, null);
                 fields[fields.IndexOf(found)] = key;
@@ -455,8 +468,11 @@ namespace FileMaker.Mock
                 "date" => MockFieldType.Date,
                 "time" => MockFieldType.Time,
                 "timestamp" => MockFieldType.Timestamp,
-                _ => throw Fail($"表 '{table}' のフィールド '{name}' の type は text / number / date / time / timestamp のどれかにしてください。"),
+                "container" => MockFieldType.Container,
+                _ => throw Fail($"表 '{table}' のフィールド '{name}' の type は text / number / date / time / timestamp / container のどれかにしてください。"),
             };
+            if (type == MockFieldType.Container && (calculation != null || unique || valueList != null))
+                throw Fail($"表 '{table}' のオブジェクトフィールド '{name}' に calculation / unique / valueList は付けられません。");
             if (calculation != null && (required || unique)) throw Fail($"表 '{table}' の計算フィールド '{name}' に required / unique は付けられません。");
             return new MockField(name, type, required, unique, calculation, null, valueList);
         }

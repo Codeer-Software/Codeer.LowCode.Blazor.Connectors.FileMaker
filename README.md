@@ -7,6 +7,7 @@ FileMaker をデータソースの 1 つとして登録すると、DB のテー�
 
 - 一覧・検索・作成・更新・削除は FileMaker の OData API
 - 認証は FileMaker のアカウント (OData の拡張アクセス権を持つもの) の Basic 認証
+- オブジェクトフィールド (ファイル・画像) は専用のフィールドで、ダウンロード・差し替え・削除
 - FileMaker 側へのスクリプトの配備や、ODBC などの外部の接続ドライバーは不要
 
 > この版は実物の FileMaker Server での動作確認がまだ済んでいません。検証用の FileMaker Server で動作を確かめてから使ってください。
@@ -28,12 +29,18 @@ FileMaker をデータソースの 1 つとして登録すると、DB のテー�
 アプリとデザイナの `IDbAccessor` を包みます。
 
 ```csharp
-//アプリ (サーバー)
-var fileMaker = new FileMakerDbAccessor(new DbAccessor(dataSources), FileMakerConnection.FromDataSources(dataSources));
+//アプリ (サーバー。表の定義は、配られたデザインに入ったメタ情報のファイルから読む)
+var fileMaker = new FileMakerDbAccessor(new DbAccessor(dataSources), FileMakerConnection.FromDataSources(dataSources),
+    FileMakerMetadataFile.FromDeployedDesign(designFileDirectory));
 
-//デザイナ (表の定義は、Tools > FileMaker のメタ情報を更新 で保存したファイルから読む)
+//デザイナ (表の定義は、Tools > FileMaker のメタ情報を更新 でプロジェクトに保存したファイルから読む)
 var fileMaker = FileMakerDesignerInitializer.CreateDbAccessor(new DbAccessor(dataSources), dataSources);
 ```
+
+メタ情報のファイルはデザインのプロジェクトのサーバー専用ファイル (ServerFiles) に置かれ、デザインと一緒にアプリへ配られます。
+
+オブジェクトフィールドを画面で扱うときは、クライアント (Blazor) に `Codeer.LowCode.Blazor.Connectors.FileMaker` を追加し、起動時に `FileMakerFieldsInitializer.Initialize()` を呼びます
+(クライアントとサーバーの両方。デザイナは `.Designer` が呼びます)。ダウンロードの口 (`FileMakerContainerFieldDesign.DownloadUrl`) はアプリに置きます。手順は [Docs/FileMaker.md](Docs/FileMaker.md) の「オブジェクトフィールド」にあります。
 
 設定の項目・モジュールの作り方・動きと制限は [Docs/FileMaker.md](Docs/FileMaker.md) にあります。
 

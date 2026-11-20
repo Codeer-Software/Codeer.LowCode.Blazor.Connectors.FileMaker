@@ -66,6 +66,7 @@ FileMaker で実行される主体は、この連携用のアカウントです�
 |---|---|
 | アプリ (サーバー) | `Codeer.LowCode.Blazor.Connectors.FileMaker.Server` |
 | デザイナ | `Codeer.LowCode.Blazor.Connectors.FileMaker.Designer` |
+| アプリ (クライアント)。オブジェクトフィールドを画面で扱うときだけ | `Codeer.LowCode.Blazor.Connectors.FileMaker` (下の「オブジェクトフィールド」) |
 
 ### アプリ (サーバー)
 
@@ -75,9 +76,13 @@ FileMaker で実行される主体は、この連携用のアカウントです�
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 
 DbAccess = new DbAccessor(SystemConfig.Instance.DataSources);
-var fileMaker = new FileMakerDbAccessor(DbAccess, FileMakerConnection.FromDataSources(SystemConfig.Instance.DataSources));
+var fileMaker = new FileMakerDbAccessor(DbAccess, FileMakerConnection.FromDataSources(SystemConfig.Instance.DataSources),
+    FileMakerMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory));
 ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, fileMaker, TemporaryFileManager);
 ```
+
+3 つ目の引数で、表の定義 (メタ情報) を配られたデザインから読みます (下の「メタ情報はファイルから読む」)。
+3 つ目の引数を省くと、アプリは動き始めてから最初の 1 回 FileMaker の `$metadata` を読み、動いている間持ち続けます (FileMaker でフィールドを変えたらアプリの再起動が要ります)。
 
 ### デザイナ
 
@@ -108,17 +113,20 @@ FileMaker 以外のデータソースは、包んだ `DbAccessor` がこれま�
 
 組み込んだデザイナの見本は [Source/Example/LowCodeApp.Designer](../Source/Example/LowCodeApp.Designer) にあります (`App.xaml.cs` と `DbAccessorFactory.cs`)。
 
-### デザイナはメタ情報をファイルから読む
+### メタ情報はファイルから読む
 
-デザイナは、FileMaker の表の定義 (メタ情報) をプロジェクトのフォルダのファイル `filemaker.<データソース名>.metadata.json` から読みます。
-プロジェクトを開くたびに FileMaker へ取りに行くことはありません。
+デザイナとアプリは、FileMaker の表の定義 (メタ情報) をファイル `filemaker.<データソース名>.metadata.json` から読みます。
+ファイルはデザインのプロジェクトの**サーバー専用ファイル** (ServerFiles) に置かれ、デザインと一緒にアプリへ配られます (画面には送られません)。
+デザイナもアプリも、動いている間に FileMaker へ表の定義を取りに行くことはありません。
 
-- **取り込み・更新**: メニュー **Tools > FileMaker のメタ情報を更新**。表とフィールドの定義を FileMaker から取り直してファイルに保存します。
+- **取り込み・更新**: デザイナのメニュー **Tools > FileMaker のメタ情報を更新**。表とフィールドの定義を FileMaker から取り直してファイルに保存します。
   最初の 1 回と、FileMaker 側で表・フィールド・アクセス権を変えたときに実行してください。ファイルが無いうちは、FileMaker の表はデザイナに出ません
+- **アプリへの反映**: 更新したら、デザインをいつもどおりデプロイします。アプリは新しいデザインに入ったファイルを次の要求から使います (再起動は要りません)
 - **中身**: 表とフィールドの名前・型・主キー・読み取り専用かどうか・フィールドに付いた値一覧の名前と、値一覧 (下の「値一覧」) だけです。接続の情報やパスワードは入りません。
   デザインのファイルと一緒にリポジトリへ入れておけば、FileMaker Server に接続できない環境でもデザインできます
+- ファイル名のデータソース名は、文字 (日本語などの文字も含みます)・数字・`_`・`-`・`.` 以外の文字 (空白・`/`・`:` など) を `_` にしたものです
+- モジュールが使う表がファイルに無いと、アプリはエラーになります (メタ情報を更新してデプロイし直すよう案内が出ます)
 - 更新に失敗したときは、前のファイルがそのまま残ります
-- アプリ (サーバー) はこのファイルを使いません。実行時は FileMaker から定義を取り、アプリが動いている間は持ち続けます。FileMaker でフィールドを変えたらアプリを再起動してください
 
 ## 4. モジュールを作る
 
@@ -152,15 +160,65 @@ FileMaker 以外のデータソースは、包んだ `DbAccessor` がこれま�
 | 日付 | 日付 | DateField |
 | 時刻 | 時刻 | TimeField |
 | タイムスタンプ | 日時 | DateTimeField (SaveAsUtc はオフのまま) |
-| オブジェクト | (列にならない) | |
+| オブジェクト | 文字列 (中身は読まない) | FileMakerContainerField (下の「オブジェクトフィールド」) |
 
 - FileMaker に真偽の型はありません。BooleanField を数字のフィールドに結ぶと、1 / 0 で保存します
 - **タイムスタンプは時差を持たない値として読み書きします。** FileMaker に入っている日時を、そのまま (UTC への変換をせずに) 画面に出し、画面の日時をそのまま保存します。
   DateTimeField の SaveAsUtc はオンにしないでください (ずれます)
 - FileMaker から読んだ値は、型ごとに決まった書式 (日付 `yyyy-MM-dd`・時刻 `HH:mm:ss`・タイムスタンプ `yyyy-MM-ddTHH:mm:ss`。時刻とタイムスタンプは小数秒つきも読み、小数秒は落とさずに保ちます) だけを受け付けます。読めない値があると、表・フィールド・値の入ったエラーになります
+- 日付のフィールドを日時の値と比べる条件 (スクリプトで書いた検索など) は、日付をその日の 0:00 として比べます (他のデータベースと同じです。時刻のある日時とは等しくなりません。
+  「等しくない」の条件は、日付が空欄のレコードを返しません)
 - FileMaker で「空欄不可」のフィールドも、列としては空を許す形で見えます。必須かどうかは保存のときに FileMaker が確かめ、足りなければ保存がエラーになります。
   画面で先に止めたいときは、フィールドを必須にしてください
 - 使うフィールドだけをフィールドにしてください。フィールドにしていないフィールドは読みも書きもしません
+
+### オブジェクトフィールド
+
+オブジェクトフィールド (ファイル・画像) は、専用のフィールド **FileMakerContainerField** (ツールボックスの「FileMaker のオブジェクト」) で扱います。
+FileField・ImageField には結べません。フィールド 1 つがオブジェクトフィールド 1 つで、次のことができます。
+
+- 保存されているファイルのダウンロード
+- ファイルを選んで差し替える (保存で FileMaker に書き込みます)・選んだものを取り消す
+- 消す印を付けて保存すると、オブジェクトフィールドを空にします (印は外せます)
+
+| プロパティ | 内容 |
+|---|---|
+| DbColumn | オブジェクトフィールドの列 |
+| ファイルの上限 (MB) | 選べるファイルの大きさの上限 (既定 10)。画面で確かめるだけです |
+
+動き:
+
+- **一覧・詳細では中身を読みません。** ファイルがあるかどうかも読まないので、詳細の画面にはファイル名でなく「ダウンロード」のリンクが出ます (ファイルが無いときは、押すと見つからない応答になります)。
+  一覧の行には何も出ません。ファイル名を一覧に出したいときは、FileMaker に計算フィールド `GetContainerAttribute ( オブジェクトフィールド ; "filename" )` (結果はテキスト) を作り、TextField で出してください
+- 差し替えたファイルは、ほかのフィールドと同じ 1 回の書き込みで、名前と種類と一緒に FileMaker に送ります
+- 検索・並べ替え・集計の条件には使えません (使うとエラーになります)。スクリプトから値は読めません
+- レコードのコピーでは写しません
+- 必須にすると、ファイルが無いと分かっているとき (新しいレコードで選んでいない・消す印を付けた) だけ保存を止めます
+- 空のファイル (0 バイト) は選べません (入力エラーになります)
+- 読み取りの権限が無いモジュール (書くだけの画面) では、保存した後も選んだファイルが「未保存」の表示のまま残ります。ファイルは保存されていて、もう一度送られることはありません
+
+組み込み (アプリ):
+
+1. クライアント (Blazor) のプロジェクトに `Codeer.LowCode.Blazor.Connectors.FileMaker` を追加し、クライアントとサーバーの起動時に `FileMakerFieldsInitializer.Initialize()` を呼びます (デザインを読む前。デザイナは `.Designer` の `Initialize` が呼びます)
+2. ダウンロードの口をアプリに置きます。パスは `FileMakerContainerFieldDesign.DownloadUrl` (クエリ `module`・`id`・`field` の GET)。中で `FileMakerDbAccessor.GetContainerAsync` を呼びます。
+   これが、現在の利用者がそのレコードのそのフィールドを読めるか (モジュール・行・フィールドの権限、論理削除) を本体の通常の読み出しで確かめてから、FileMaker から中身を読みます。
+   読めない・ファイルが無い・対象が違うときは null を返します
+
+```csharp
+[Authorize]
+[HttpGet(FileMakerContainerFieldDesign.DownloadUrl)]
+public async Task<IActionResult> DownloadAsync(string? module, string? id, string? field)
+{
+    var file = await _dataService.FileMaker.GetContainerAsync(_dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field);
+    if (file == null) return NotFound();
+    Response.Headers.XContentTypeOptions = "nosniff";
+    return File(file.Content, "application/octet-stream", SafeFileName(file.FileName));   //名前からパスの区切り・制御文字を外す
+}
+```
+
+見本は [Source/Example/LowCodeApp.Server/Controllers/FileMakerContainersController.cs](../Source/Example/LowCodeApp.Server/Controllers/FileMakerContainersController.cs) にあります。
+ファイル名は FileMaker の応答に名前があればその名前、無ければ「フィールド名 + 種類の拡張子」です (FileMaker が名前を返すかは確かめていません)。
+上限 (MB) は画面で確かめるだけで、サーバーは大きさを確かめません。大きいファイルを受けるときは、アプリ・リバースプロキシ・FileMaker Server の要求の大きさの上限も合わせてください。
 
 ### 値一覧
 
@@ -245,8 +303,11 @@ LinkField 越しの項目・子の一覧の項目での検索は、コネクタ�
 - 別の集計の結果でレコードを選ぶ集計 (クロス集計で売上の上位 5 社だけを出し、合計もその 5 社の分にするとき) は、選ぶための集計を先に行って選ばれた項目の値の組を集め、
   本体の集計をその項目でも細かく分けて FileMaker で集計してから、選ばれた組だけをコネクターがまとめ直します。
   平均・重複なしの件数はまとめ直せないので、条件に合うレコードを読んで集計します (`MaxRows` まで)
-- 日付の項目を年・四半期・月・週・日でまとめる集計は使えません (下の「制限」)。FileMaker の表に期間の計算フィールド (例: `Year ( 受注日 ) & "-" & Right ( "0" & Month ( 受注日 ) ; 2 )`) を作り、
-  その項目でまとめてください
+- 日付・日時の項目を期間 (年・四半期・月・週・日・時) でまとめる集計は、FileMaker で日付 (日時) の値ごとに集計してから、コネクターが期間にまとめ直します
+  (FileMaker の OData の集計に日付を期間に丸める計算が無いためです)。期間の区切り (週は月曜始まり・年度の開始月) は他のデータベースと同じです。
+  件数・合計・最小・最大でも、FileMaker から返る行は「日付 (日時) の値の種類 × ほかの軸の値」の組の数なので、これが `MaxRows` (既定 10000) を超えるとエラーになります。
+  タイムスタンプのフィールドは値の種類がほぼレコードの数になります。レコードの多い表では、条件で期間やレコードを絞ってください。
+  平均・重複なしの件数はまとめ直せないので、条件に合うレコードを読んで集計します (`MaxRows` まで)
 
 ### スクリプトの実行
 
@@ -336,11 +397,9 @@ switch (result.Status)
 
 ### FileMaker の仕様によるもの
 
-- オブジェクトフィールド (ファイル・画像) は OData の表の列として読み書きできません (中身はレコードごとに別の要求で読み書きします)。そのため FileField・ImageField を結べません (下の「いまの作りによるもの」も)
+- オブジェクトフィールド (ファイル・画像) の中身は、一覧の要求では読めません (レコードごとに別の要求で読みます)。そのため一覧・詳細では中身もファイルがあるかも読みません (上の「オブジェクトフィールド」)
 - FileMaker のタイムスタンプは時差を持たないため、日時を UTC として保存することはできません
 - 名前に `.` を含む表、名前に `"` を含む表・フィールドは扱えません
-- 日付の項目を期間 (年・四半期・月・週・日・時) でまとめる集計は使えません。FileMaker の OData の集計に日付を期間に丸める計算が無いためです。
-  FileMaker に期間の計算フィールドを作り、その項目でまとめてください
 - 集計は FileMaker Server 22.0.1 以降で使えます
 - 値一覧を取り込めるのは、FileMaker が値一覧を OData で公開している版とアカウントのときだけです
 - スクリプトは FileMaker Server で動かせるスクリプトステップだけが動きます (画面・ダイアログを出すものは使えません)
@@ -360,12 +419,12 @@ switch (result.Status)
 - FileMaker が返す URL (続きのページ・作成したレコードの場所) は、`Host` と同じサーバーの `Database` のファイルの下を指すときだけ使います
 - 主キーが複数のフィールドの表は読むだけです
 - ExecuteSqlField・QueryField などの SQL を直接書く機能は使えません (ExecuteSqlField はスクリプトの実行だけ)
-- オブジェクトフィールドを FileField・ImageField に結べません。CLB のファイルのフィールドは、ファイルの中身をレコードの外の保存先に置き、レコードにはファイルの番号と名前を持つ作りで、
-  保存先はどのレコードのファイルかを知りません (FileMaker のレコードの中のオブジェクトフィールドを保存先にできません)。
-  中身をレコードの列に持つ形もありますが、FileMaker にファイルの番号と名前のフィールドを足す必要があり、中身をレコードごとに別の要求で読むため、いまは対応していません
+- オブジェクトフィールドを FileField・ImageField に結べません (専用のフィールド FileMakerContainerField で扱います)。CLB のファイルのフィールドは、ファイルの中身をレコードの外の保存先に置き、レコードにはファイルの番号と名前を持つ作りで、
+  保存先はどのレコードのファイルかを知りません (FileMaker のレコードの中のオブジェクトフィールドを保存先にできません)
+- オブジェクトフィールドのファイル名は、読み直さない保存の直後のほかは画面に出ません (一覧・詳細でファイルがあるかを読まないため)。名前は計算フィールドで出してください
 - 値一覧はメタ情報の更新のときに取り込むだけです。画面の候補は Enum の定義から出します
 - スクリプトの実行と FileMaker のアカウントでのログインの確認は、やり直しません (通信が切れたら失敗として返します)
-- アプリは表の定義を起動中ずっと持ちます。FileMaker でフィールドを変えたらアプリを再起動してください
+- 表の定義はメタ情報のファイルから読みます。FileMaker で表・フィールドを変えたら、メタ情報を更新してデザインをデプロイし直してください
 - 列どうしの比較・JSON の列のノードでの検索・意味検索のようなフィールド独自の検索条件は使えません
 - LinkField 越しの項目・子の一覧の項目での検索で相手の表に当たる件数、LinkField 越しの項目での並べ替えで読むレコードの件数、LinkField の表示で相手の表から読むレコードの件数、コネクターが集計するときに読むレコードの件数は `MaxRows` までです (上の「一覧・検索」「集計」)
 - コネクターが並べるとき・問い合わせを分けたときの空欄・文字の扱いは、FileMaker の並び・比較と違うことがあります (上の「一覧・検索」)

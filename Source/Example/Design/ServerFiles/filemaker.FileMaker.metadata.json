@@ -209,6 +209,11 @@
           "Name": "発売日",
           "Kind": "Date",
           "ReadOnly": false
+        },
+        {
+          "Name": "カタログ",
+          "Kind": "Container",
+          "ReadOnly": false
         }
       ]
     },

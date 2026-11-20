@@ -13,6 +13,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         Time,
         /// <summary>タイムスタンプ (Edm.DateTimeOffset)。時差を持たない壁時計の値として扱う。</summary>
         DateTime,
+        /// <summary>
+        /// オブジェクトフィールド (Edm.Binary / Edm.Stream)。本体へは文字の列 (RawDbTypeName = <see cref="FileMakerTableDefinition.ContainerRawTypeName"/>) として見せる。
+        /// 一覧・詳細では中身を読まない (値は <see cref="FileMakerContainers.UnknownValue"/>)。書く値は <see cref="FileMakerContainers"/> の JSON。条件・並び・集計には使えない。
+        /// </summary>
+        Container,
     }
 
     /// <summary>$metadata の注釈 1 つ (Term と、真偽の値・列挙の値・文字の値)。</summary>
@@ -65,8 +70,25 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         /// <summary>主キーの列 ($metadata の Key)。主キーの無い表は ROWID。</summary>
         public List<string> KeyColumns { get; } = new();
 
+        /// <summary>
+        /// FileMaker の主キー ($metadata の Key) があるのに ROWID をキーにした表か (主キーがオブジェクトフィールド・列にできない列)。
+        /// この表の行は URL で 表(ROWID=n) と書く (表(n) は FileMaker の主キーの値と読まれる)。主キーの無い表は ROWID が主キーなので 表(n)。
+        /// </summary>
+        public bool RowIdByName { get; set; }
+
         /// <summary>書き込める表か (主キーが 1 列)。複合キーの表は読むだけ。</summary>
         public bool IsWritable => KeyColumns.Count == 1;
+
+        /// <summary>
+        /// 行のキーの値を URL の 表(キー) の括弧の中の書式にする (書き込みとオブジェクトフィールドの読み出しで使う)。
+        /// 文字は '...'・数字はそのまま (Docs/05 C23 の T('x') / T(1))。<see cref="RowIdByName"/> の表は ROWID=n (C23 の T(ROWID=n))。書けない値は null。
+        /// </summary>
+        public string? KeyLiteral(object value)
+        {
+            var keyColumn = KeyColumns[0];
+            var literal = ODataTranslator.LiteralFor(FindColumn(keyColumn)!.Kind, value);
+            return literal != null && RowIdByName && keyColumn == RowIdColumn ? RowIdColumn + "=" + literal : literal;
+        }
 
         public FileMakerColumnDefinition? FindColumn(string name) => Columns.FirstOrDefault(e => e.Name == name);
 
@@ -82,6 +104,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     FileMakerColumnKind.Time => (typeof(TimeOnly), "time"),
                     //時差を持たない値 (デザイナが DateTimeField の SaveAsUtc を既定でオンにしない列型の名前にしておく)
                     FileMakerColumnKind.DateTime => (typeof(DateTime), "timestamp"),
+                    //オブジェクトフィールドは文字の列 (値は JSON)。型の名前で見分けさせる
+                    FileMakerColumnKind.Container => (typeof(string), ContainerRawTypeName),
                     _ => (typeof(string), "varchar"),
                 };
                 table.Columns.Add(new DbColumnDefinition
@@ -96,6 +120,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             }
             return table;
         }
+
+        /// <summary>本体の表の定義 (DbColumnDefinition.RawDbTypeName) でのオブジェクトフィールドの列の型の名前。</summary>
+        internal const string ContainerRawTypeName = "filemaker_container";
 
         /// <summary>本体が SQL に書けない名前 (表は . を含むと スキーマ.表 と読まれる。" は識別子を閉じてしまう)。</summary>
         internal static bool IsUsableTableName(string name) => !string.IsNullOrEmpty(name) && !name.Contains('.') && !name.Contains('"');
@@ -143,7 +170,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 
         // ---------------------------------------------------------------- EDMX
 
-        /// <summary>Edm の型 → 列の種類。列にしない型 (オブジェクトフィールド・コレクション) は null。知らない型は文字。</summary>
+        /// <summary>Edm の型 → 列の種類。列にしない型 (コレクション) は null。知らない型は文字。オブジェクトフィールドは版により Edm.Binary か Edm.Stream (Docs/05 A02)。</summary>
         internal static FileMakerColumnKind? GetKind(string edmType)
         {
             switch (edmType)
@@ -163,7 +190,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 case "Edm.DateTimeOffset": return FileMakerColumnKind.DateTime;
                 case "Edm.Binary":
                 case "Edm.Stream":
-                    return null;
+                    return FileMakerColumnKind.Container;
             }
             if (edmType.StartsWith("Collection(", StringComparison.Ordinal)) return null;
             return FileMakerColumnKind.String;
@@ -238,9 +265,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 
             var keys = type.Elements().Where(e => e.Name.LocalName == "Key").SelectMany(e => e.Elements().Where(x => x.Name.LocalName == "PropertyRef"))
                 .Select(e => (string?)e.Attribute("Name") ?? string.Empty).ToList();
-            //主キーの無い表 (と、主キーの列を列にできなかった表) は ROWID。FileMaker は ROWID を Property に並べないので、数字・読み取り専用の列として足す。
+            //主キーの無い表 (と、主キーの列を列にできなかった表・主キーがオブジェクトフィールドの表) は ROWID。FileMaker は ROWID を Property に並べないので、数字・読み取り専用の列として足す。
             //Key のある表は型の注釈 (com.filemaker.odata.BestRowID = ROWID) で上書きしない
-            if (keys.Count == 0 || keys.Any(e => table.FindColumn(e) == null)) keys = new() { RowIdColumn };
+            if (keys.Count == 0 || keys.Any(e => table.FindColumn(e) is not { Kind: not FileMakerColumnKind.Container }))
+            {
+                //FileMaker の主キーがあるのに使えない表は、行を 表(ROWID=n) で指す
+                table.RowIdByName = keys.Count != 0 && !(keys.Count == 1 && keys[0] == RowIdColumn);
+                keys = new() { RowIdColumn };
+            }
             if (keys.Contains(RowIdColumn) && table.FindColumn(RowIdColumn) == null)
                 table.Columns.Insert(0, new FileMakerColumnDefinition { Name = RowIdColumn, Kind = FileMakerColumnKind.Number, IsReadOnly = true });
             table.KeyColumns.AddRange(keys);

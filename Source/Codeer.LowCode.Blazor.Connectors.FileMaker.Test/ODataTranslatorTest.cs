@@ -200,6 +200,91 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(await Filter("\"Customer\".\"顧客 名\" = @p0", new() { ["@p0"] = "x" }), Is.EqualTo("\"顧客 名\" eq 'x'"));
         }
 
+        //PostgreSQL は日付を 0:00 の日時にして日時と比べる
+        [TestCase("=", 0, "StartDate eq 2026-01-02")]
+        [TestCase(">", 0, "StartDate gt 2026-01-02")]
+        [TestCase(">", 9, "StartDate gt 2026-01-02")]
+        [TestCase(">=", 9, "StartDate gt 2026-01-02")]
+        [TestCase("<", 9, "StartDate le 2026-01-02")]
+        [TestCase("<=", 9, "StartDate le 2026-01-02")]
+        [TestCase("<", 0, "StartDate lt 2026-01-02")]
+        public async Task 日付の列と日時の値は日付を0時の日時として比べる(string op, int hour, string expected)
+        {
+            var args = new Dictionary<string, object?> { ["@p0"] = new DateTime(2026, 1, 2, hour, 0, 0) };
+
+            Assert.That(await Filter($"\"Customer\".\"StartDate\" {op} @p0", args), Is.EqualTo(expected));
+        }
+
+        //日付の列と時刻のある日時の比較は、日付が空の行は unknown (PostgreSQL の 3 値の論理)。空でない行は「等しい」が偽
+        [TestCase("\"Customer\".\"StartDate\" <> @p0", "StartDate ne null")]
+        [TestCase("not (\"Customer\".\"StartDate\" = @p0)", "StartDate ne null")]
+        [TestCase("\"Customer\".\"StartDate\" Not In(@p0)", "StartDate ne null")]
+        [TestCase("not (\"Customer\".\"StartDate\" <> @p0)", null)]
+        [TestCase("\"Customer\".\"StartDate\" = @p0", null)]
+        [TestCase("\"Customer\".\"StartDate\" In(@p0)", null)]
+        public async Task 日付の列と時刻のある日時の比較は日付が空の行を返さない(string where, string? expected)
+        {
+            var args = new Dictionary<string, object?> { ["@p0"] = new DateTime(2026, 1, 2, 9, 0, 0) };
+
+            var read = await Translate($"select \"Customer\".\"Name\" as \"Customer_Name\" from \"Customer\" where {where}", args);
+
+            //null = 0 行 (要求を送らない)
+            Assert.That(read.IsEmpty, Is.EqualTo(expected == null));
+            if (expected != null) Assert.That(read.Filter, Is.EqualTo(expected));
+        }
+
+        [Test]
+        public async Task 日付の列と時刻のある日時の比較をorとInとほかの条件と組み合わせる()
+        {
+            var args = new Dictionary<string, object?> { ["@p0"] = new DateTime(2026, 1, 2, 9, 0, 0), ["@p1"] = "x", ["@p2"] = new DateTime(2026, 1, 3) };
+
+            Assert.That(await Filter("\"Customer\".\"StartDate\" <> @p0 and \"Customer\".\"Name\" = @p1", args), Is.EqualTo("(StartDate ne null) and (Name eq 'x')"));
+            //or の中: 等しいは偽なので消え、not の中では「空でない」になる
+            Assert.That(await Filter("(\"Customer\".\"StartDate\" = @p0) or (\"Customer\".\"Name\" = @p1)", args), Is.EqualTo("Name eq 'x'"));
+            Assert.That(await Filter("not ((\"Customer\".\"StartDate\" = @p0) or (\"Customer\".\"Name\" = @p1))", args), Is.EqualTo("(StartDate ne null) and (not (Name eq 'x'))"));
+            //In の一部だけが時刻入り
+            Assert.That(await Filter("\"Customer\".\"StartDate\" In(@p0, @p2)", args), Is.EqualTo("StartDate eq 2026-01-03"));
+            Assert.That(await Filter("\"Customer\".\"StartDate\" Not In(@p0, @p2)", args), Is.EqualTo("(StartDate ne null) and (not (StartDate eq 2026-01-03))"));
+        }
+
+        [TestCase("\"Customer_0\".\"StartDate\" <> @p0", true)]
+        [TestCase("not (\"Customer_0\".\"StartDate\" = @p0)", true)]
+        [TestCase("\"Customer_0\".\"StartDate\" Not In(@p0)", true)]
+        [TestCase("not (\"Customer_0\".\"StartDate\" <> @p0)", false)]
+        [TestCase("\"Customer_0\".\"StartDate\" = @p0", false)]
+        public async Task 結合先の日付の列と時刻のある日時の比較も結合先の日付が空の行を返さない(string where, bool matchesNotNull)
+        {
+            var sql = "select \"Region\".\"RegionName\" as \"Region_RegionName\" from \"Region\" " +
+                      "left join \"Customer\" as \"Customer_0\" on \"Region\".\"RegionCode\"=\"Customer_0\".\"RegionCode\" where " + where;
+
+            var read = await Translate(sql, new() { ["@p0"] = new DateTime(2026, 1, 2, 9, 0, 0) });
+
+            //結合先を読む条件: 日付が空でない行 (= 結合先が無い・日付が空の行は返らない) か、何も読まない
+            var inSet = (InSetNode)read.Where!;
+            Assert.That((inSet.Column, inSet.Source.Table, inSet.Source.Column), Is.EqualTo(("RegionCode", "Customer", "RegionCode")));
+            var filter = ODataTranslator.Fold(inSet.Source.Filter);
+            if (matchesNotNull) Assert.That(ODataTranslator.Render(filter, true), Is.EqualTo("(StartDate ne null) and (StartDate ne null)"));
+            else Assert.That(filter, Is.EqualTo(new ConstNode(false)));
+        }
+
+        [Test]
+        public async Task 日時の列と日付の値は0時の日時として比べる()
+        {
+            Assert.That(await Filter("\"Customer\".\"LastModified\" >= @p0", new() { ["@p0"] = new DateOnly(2026, 1, 2) }),
+                Is.EqualTo("LastModified ge 2026-01-02T00:00:00Z"));
+        }
+
+        [Test]
+        public void 突き合わせの値は列の種類に寄せる()
+        {
+            Assert.That(ODataTranslator.LiteralFor(FileMakerColumnKind.Date, new DateTime(2026, 1, 2)), Is.EqualTo("2026-01-02"));
+            Assert.That(ODataTranslator.LiteralFor(FileMakerColumnKind.Date, new DateTime(2026, 1, 2, 9, 0, 0)), Is.Null);
+            Assert.That(ODataTranslator.LiteralFor(FileMakerColumnKind.DateTime, new DateOnly(2026, 1, 2)), Is.EqualTo("2026-01-02T00:00:00Z"));
+            //読んだ行の値 (日付の列は DateOnly) と同じ突き合わせの文字になる
+            Assert.That(ODataTranslator.KeyText(ODataTranslator.NormalizeFor(FileMakerColumnKind.Date, new DateTime(2026, 1, 2))!),
+                Is.EqualTo(ODataTranslator.KeyText(new DateOnly(2026, 1, 2))));
+        }
+
         [Test]
         public async Task 小数秒はあるときだけリテラルに出す()
         {
@@ -527,14 +612,95 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(r.Else, Is.EqualTo(2));
         }
 
-        [TestCase("date_trunc('month', \"Customer\".\"StartDate\")")]
-        [TestCase("date_trunc('day', \"Customer\".\"LastModified\" + interval '540 minutes')")]
+        //本体の日付の軸 (SqlParts.DateBucket の PostgreSQL) が書く式
+        [TestCase("date_trunc('month', \"Customer\".\"StartDate\")", "StartDate", "month", 0, 0)]
+        [TestCase("date_trunc('hour', \"Customer\".\"LastModified\")", "LastModified", "hour", 0, 0)]
+        [TestCase("date_trunc('week', (\"Customer\".\"LastModified\" + interval '540 minutes'))", "LastModified", "week", 540, 0)]
+        [TestCase("date_trunc('day', (\"Customer\".\"LastModified\" + interval '-300 minutes'))", "LastModified", "day", -300, 0)]
+        [TestCase("(date_trunc('quarter', \"Customer\".\"StartDate\"))", "StartDate", "quarter", 0, 0)]
+        [TestCase("(date_trunc('year', (\"Customer\".\"StartDate\" - interval '3 months')) + interval '3 months')", "StartDate", "year", 0, 3)]
+        [TestCase("(date_trunc('quarter', ((\"Customer\".\"LastModified\" + interval '540 minutes') - interval '1 months')) + interval '1 months')", "LastModified", "quarter", 540, 1)]
+        public async Task 日付を期間に丸める軸を読む(string expression, string column, string unit, int shift, int fiscal)
+        {
+            var sql = $"select {expression} as \"g0\", case when {expression} is null then 1 else 0 end as \"z0\", count(*) as \"m0\", count(*) as \"n\" " +
+                      $"from \"Customer\" group by {expression}, case when {expression} is null then 1 else 0 end order by \"z0\", \"g0\"";
+
+            var plan = await Aggregate(sql);
+
+            var expected = new AggregateColumn("Customer", column, new DateBucketSpec(unit, shift, fiscal));
+            Assert.That(plan.Groups, Is.EqualTo(new[] { expected }));
+            Assert.That(plan.Items[1].Expression, Is.EqualTo(new AggregateNullFlag(expected)));
+        }
+
+        //PostgreSQL の date_trunc (と interval の足し引き) で計算した値。fiscal = 年度の開始月 - 1
+        [TestCase("2026-03-31", "year", 0, 3, "2025-04-01")]
+        [TestCase("2026-04-01", "year", 0, 3, "2026-04-01")]
+        [TestCase("2026-03-31", "quarter", 0, 3, "2026-01-01")]
+        [TestCase("2026-03-29", "week", 0, 0, "2026-03-23")]
+        [TestCase("2026-03-30", "week", 0, 0, "2026-03-30")]
+        [TestCase("2026-01-04T23:00:00", "week", 540, 0, "2026-01-05")]
+        [TestCase("2026-01-01T03:00:00", "day", -300, 0, "2025-12-31")]
+        [TestCase("2026-01-01T03:00:00", "month", -300, 0, "2025-12-01")]
+        [TestCase("2026-01-01T03:00:00", "year", -300, 0, "2025-01-01")]
+        [TestCase("2026-04-01T02:00:00", "year", -300, 3, "2025-04-01")]
+        [TestCase("2026-12-31T20:00:00", "month", 540, 0, "2027-01-01")]
+        [TestCase("2026-03-04T05:59:59.9", "hour", 0, 0, "2026-03-04T05:00:00")]
+        [TestCase("2026-01-31", "month", 0, 0, "2026-01-01")]
+        //月末の日: 月を引いて日が無ければその月の末日 (2026-05-31 - 1 か月 = 2026-04-30)
+        [TestCase("2026-05-31", "quarter", 0, 1, "2026-05-01")]
+        [TestCase("2026-03-31", "quarter", 0, 1, "2026-02-01")]
+        [TestCase("2026-05-31", "year", 0, 3, "2026-04-01")]
+        public void 日付の期間の丸めはPostgreSQLのdate_truncと同じ値(string value, string unit, int shift, int fiscal, string expected)
+        {
+            object input = value.Contains('T') ? DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture) : DateOnly.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+
+            var actual = ODataExecutor.Truncate(input, new DateBucketSpec(unit, shift, fiscal));
+
+            Assert.That(actual, Is.EqualTo(DateTime.Parse(expected, System.Globalization.CultureInfo.InvariantCulture)));
+        }
+
+        [Test]
+        public void 空の日付は丸めても空()
+            => Assert.That(ODataExecutor.Truncate(null, new DateBucketSpec("year", 0, 3)), Is.Null);
+
         [TestCase("to_char(\"Customer\".\"StartDate\", 'YYYY')")]
-        public void 日付を期間に丸める軸は計算フィールドを案内して拒否(string expression)
+        [TestCase("date_trunc('decade', \"Customer\".\"StartDate\")")]
+        [TestCase("date_trunc('year', \"Customer\".\"StartDate\")")]
+        [TestCase("(date_trunc('month', \"Customer\".\"StartDate\"))")]
+        [TestCase("(date_trunc('year', (\"Customer\".\"StartDate\" - interval '3 months')) + interval '2 months')")]
+        [TestCase("date_trunc('day', (\"Customer\".\"LastModified\" + interval '9 hours'))")]
+        [TestCase("extract(year from \"Customer\".\"StartDate\")")]
+        public void 本体の日付の軸の形でない日付の式は拒否(string expression)
         {
             var sql = $"select {expression} as \"g0\", count(*) as \"n\" from \"Customer\" group by {expression}";
 
-            Assert.That(async () => await Aggregate(sql), Throws.InstanceOf<FileMakerException>().With.Message.Contains("calculation field"));
+            Assert.That(async () => await Aggregate(sql), Throws.InstanceOf<FileMakerException>());
+        }
+
+        [Test]
+        public void 日付でない列は期間に丸められない()
+        {
+            const string expression = "date_trunc('month', \"Customer\".\"Name\")";
+            var sql = $"select {expression} as \"g0\", count(*) as \"n\" from \"Customer\" group by {expression}";
+
+            Assert.That(async () => await Aggregate(sql), Throws.InstanceOf<FileMakerException>().With.Message.Contains("date or timestamp"));
+        }
+
+        [Test]
+        public async Task 行を選ぶ定義の突き合わせも日付の丸めの式で読む()
+        {
+            const string month = "date_trunc('month', \"Customer\".\"StartDate\")";
+            var inner = $"select {month} as \"g0\", case when {month} is null then 1 else 0 end as \"z0\", count(*) as \"m0\", count(*) as \"n\" from \"Customer\" " +
+                        $"group by {month}, case when {month} is null then 1 else 0 end order by \"m0\" desc limit 2 offset 0";
+            var sql = $"select {month} as \"g0\", case when {month} is null then 1 else 0 end as \"z0\", count(*) as \"m0\", count(*) as \"n\" from \"Customer\" " +
+                      $"inner join ({inner}) c_l_b_sel on ({month} = c_l_b_sel.\"g0\" or ({month} is null and c_l_b_sel.\"g0\" is null)) " +
+                      $"group by {month}, case when {month} is null then 1 else 0 end";
+
+            var plan = await Aggregate(sql);
+
+            var expected = new AggregateColumn("Customer", "StartDate", new DateBucketSpec("month", 0, 0));
+            Assert.That(plan.Within!.On, Is.EqualTo(new[] { (expected, "g0") }));
+            Assert.That(plan.Within.Plan.Groups, Is.EqualTo(new[] { expected }));
         }
 
         [TestCase("select \"Customer\".\"RegionCode\" as \"g0\", count(*) as \"n\" from \"Customer\" inner join (select \"Region\".\"RegionCode\" as \"g0\", count(*) as \"n\" from \"Region\" group by \"Region\".\"RegionCode\") c_l_b_sel on 1=1 group by \"Customer\".\"RegionCode\"", "another table")]

@@ -66,10 +66,11 @@
         "Category": {"type": "text", "valueList": "商品分類"},
         "UnitPrice": "number",
         "Discontinued": "number",
-        "発売日": "date"
+        "発売日": "date",
+        "カタログ": "container"
       },
       "rows": [
-        {"ProductCode": "P-100", "ProductName": "A4 コピー用紙 500 枚", "Category": "紙", "UnitPrice": 450, "Discontinued": 0, "発売日": "2020-04-01"},
+        {"ProductCode": "P-100", "ProductName": "A4 コピー用紙 500 枚", "Category": "紙", "UnitPrice": 450, "Discontinued": 0, "発売日": "2020-04-01", "カタログ": {"filename": "catalog-p100.png", "contentType": "image/png", "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="}},
         {"ProductCode": "P-110", "ProductName": "A3 コピー用紙 500 枚", "Category": "紙", "UnitPrice": 980, "Discontinued": 0, "発売日": "2020-04-01"},
         {"ProductCode": "P-200", "ProductName": "ボールペン 黒 10 本", "Category": "筆記具", "UnitPrice": 600, "Discontinued": 0, "発売日": "2021-07-15"},
         {"ProductCode": "P-210", "ProductName": "ボールペン 赤 10 本", "Category": "筆記具", "UnitPrice": 600, "Discontinued": 1, "発売日": "2021-07-15"},
