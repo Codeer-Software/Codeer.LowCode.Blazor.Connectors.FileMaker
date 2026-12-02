@@ -21,20 +21,23 @@ FileMaker をデータソースの 1 つとして登録すると、DB のテー�
 ```json
 {
   "Name": "FileMaker",
-  "DataSourceType": "PostgreSQL",
+  "DataSourceType": "Connector",
   "ConnectionString": "Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Password=..."
 }
 ```
 
-アプリとデザイナの `IDbAccessor` を包みます。
+アプリとデザイナの `DbAccessor` に、FileMaker のコネクター (`FileMakerConnector`) を渡します (`Connectors`)。
 
 ```csharp
 //アプリ (サーバー。表の定義は、配られたデザインに入ったメタ情報のファイルから読む)
-var fileMaker = new FileMakerDbAccessor(new DbAccessor(dataSources), FileMakerConnection.FromDataSources(dataSources),
-    FileMakerMetadataFile.FromDeployedDesign(designFileDirectory));
+var metadataFile = FileMakerMetadataFile.FromDeployedDesign(designFileDirectory);
+var db = new DbAccessor(dataSources)
+{
+    Connectors = FileMakerConnection.FromDataSources(dataSources).Select(e => new FileMakerConnector(e, metadataFile)).ToArray(),
+};
 
 //デザイナ (表の定義は、Tools > FileMaker のメタ情報を更新 でプロジェクトに保存したファイルから読む)
-var fileMaker = FileMakerDesignerInitializer.CreateDbAccessor(new DbAccessor(dataSources), dataSources);
+var db = new DbAccessor(dataSources) { Connectors = FileMakerDesignerInitializer.CreateConnectors(dataSources) };
 ```
 
 メタ情報のファイルはデザインのプロジェクトのサーバー専用ファイル (ServerFiles) に置かれ、デザインと一緒にアプリへ配られます。

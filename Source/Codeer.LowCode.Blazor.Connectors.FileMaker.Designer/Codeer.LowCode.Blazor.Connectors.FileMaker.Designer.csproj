@@ -22,8 +22,8 @@
 	</PropertyGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Codeer.LowCode.Blazor" Version="1.3.70" />
-		<PackageReference Include="Codeer.LowCode.Blazor.Designer" Version="1.3.71" />
+		<PackageReference Include="Codeer.LowCode.Blazor" Version="1.3.76-connectors.20" />
+		<PackageReference Include="Codeer.LowCode.Blazor.Designer" Version="1.3.76-connectors.16" />
 	</ItemGroup>
 
 	<ItemGroup>

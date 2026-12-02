@@ -342,12 +342,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             await FileMakerMetadataFile.UpdateAsync(_connection, _directory);
 
             using var h = new FileMakerHarness(metadataFile: FileMakerMetadataFile.FromProject(_directory));
-            var tables = (await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName))!;
-            var customer = (await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "Customer"))!;
+            var tables = (await h.Connector.GetTableDefinitionsAsync())!;
+            var customer = (await h.Connector.GetTableDefinitionAsync("Customer"))!;
             Assert.That(tables.Select(e => e.Name), Does.Contain("Customer").And.Contain("Log"));
             Assert.That(customer.Columns.Select(e => e.Name), Does.Contain("CreditLimit"));
 
-            var e = Assert.ThrowsAsync<FileMakerException>(() => h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "Nothing"))!;
+            var e = Assert.ThrowsAsync<FileMakerException>(() => h.Connector.GetTableDefinitionAsync("Nothing"))!;
             Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.NotFound));
             Assert.That(e.Message, Does.Contain("Tools menu"));
             Assert.That(h.Fake.Requests, Is.Empty);
@@ -357,7 +357,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task プロジェクトにファイルが無ければ表は無い()
         {
             using var h = new FileMakerHarness(metadataFile: FileMakerMetadataFile.FromProject(_directory));
-            Assert.That(await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName), Is.Empty);
+            Assert.That(await h.Connector.GetTableDefinitionsAsync(), Is.Empty);
             Assert.That(h.Fake.Requests, Is.Empty);
         }
 
@@ -423,7 +423,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var deploy = Deploy(project, new DateTime(2026, 1, 1, 10, 0, 0));
 
             using var h = new FileMakerHarness(metadataFile: FileMakerMetadataFile.FromDeployedDesign(deploy));
-            Assert.That(await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName), Is.Empty);
+            Assert.That(await h.Connector.GetTableDefinitionsAsync(), Is.Empty);
             Assert.That(h.Fake.Requests, Is.Empty);
         }
 
@@ -431,7 +431,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task AppZipが無ければ表は無い()
         {
             using var h = new FileMakerHarness(metadataFile: FileMakerMetadataFile.FromDeployedDesign(_directory));
-            Assert.That(await h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName), Is.Empty);
+            Assert.That(await h.Connector.GetTableDefinitionsAsync(), Is.Empty);
             Assert.That(h.Fake.Requests, Is.Empty);
         }
 

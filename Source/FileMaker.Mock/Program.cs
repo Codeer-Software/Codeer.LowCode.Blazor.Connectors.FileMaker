@@ -49,7 +49,7 @@ app.Lifetime.ApplicationStarted.Register(() =>
     var dataSource = new Dictionary<string, string>
     {
         ["Name"] = "FileMaker",
-        ["DataSourceType"] = "PostgreSQL",
+        ["DataSourceType"] = "Connector",
         ["ConnectionString"] = $"Provider=FileMaker;Host={host};Database={mock.Database};User={mock.User};Password={mock.Password}",
     };
     var json = JsonSerializer.Serialize(dataSource, new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });

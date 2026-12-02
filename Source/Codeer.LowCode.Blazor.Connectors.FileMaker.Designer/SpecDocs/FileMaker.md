@@ -4,7 +4,7 @@
 データソースが FileMaker のモジュールは、**DB のテーブルに結び付けたモジュールと同じ作り**で、読み書きの先が FileMaker Server がホストするファイルの表になる。
 フィールドもスクリプトも専用のものは無い。URL・JSON・SQL を書くことも無い (FileMaker のスクリプトを実行するときだけ、スクリプト名を書く)。
 
-FileMaker のデータソースかどうかは、データソースの `ConnectionString` が `Provider=FileMaker;` で始まることで分かる (`DataSourceType` は `PostgreSQL` と書かれている)。
+FileMaker のデータソースかどうかは、データソースの `ConnectionString` が `Provider=FileMaker;` で始まることで分かる (`DataSourceType` は `Connector` と書かれている)。
 扱える表は、接続のアカウントで OData に公開されている表の全部 (表を設定で並べることはしない)。要る表が無ければ、FileMaker 側のアカウントのアクセス権の問題なのでユーザーに伝える。
 
 表の定義 (テーブルの定義) は、プロジェクトのサーバー専用ファイル (`ServerFiles/filemaker.<データソース名>.metadata.json`) から読まれる (FileMaker には取りに行かない)。
@@ -144,10 +144,11 @@ LinkField 越しの項目で並べるときはコネクターが並べる (空�
 | モジュール | `DataSourceName` = FileMaker のデータソース。表を持たない (`DbTable` なし・Id フィールドなし) 実行用のモジュールにしてよい |
 | ExecuteSqlField | `Timing: "Standalone"` (既定)。`ExecuteSqlSetting.CommandType: "StoredProcedure"` |
 | SQL のファイル (`<モジュール>.<フィールド>.sql`) | スクリプト名だけを書く (FileMaker のスクリプト名そのまま) |
-| `ExecuteSqlSetting.Parameters` | 入力 (`DbParameterDirection` 既定 = Input) と、結果を受ける 1 つ (`DbParameterDirection: "ReturnValue"`)。`DbType` は `text`。パラメータの `Name` と同じ `DbColumn` のフィールドに値が出入りする |
+| `ExecuteSqlSetting.Parameters` | 入力 (`DbParameterDirection` 既定 = Input) と、結果を受ける 1 つ (`DbParameterDirection: "ReturnValue"`)。`DbType` は `text` と書く (FileMaker では使われない)。パラメータの `Name` と同じ `DbColumn` のフィールドに値が出入りする |
 | ボタン | SubmitButtonField (表を持たないモジュールでは、保存の代わりにスクリプトが実行される) |
 
 - スクリプトの引数 (Get ( ScriptParameter )): 入力のパラメータが無ければ引数なし、1 つならその値、2 つ以上なら `{"パラメータ名": 値, ...}` の JSON (スクリプトでは JSONGetElement で取り出す)。1 つで値が空なら空の文字
+- 引数の値はフィールドの値のまま渡る (TextField・LinkField は文字、NumberField は数値、BooleanField は 1 / 0、DateField は `yyyy-MM-dd`・TimeField は `HH:mm:ss`・DateTimeField は `yyyy-MM-ddTHH:mm:ssZ` の文字)
 - スクリプトの結果 (Exit Script [ Text Result: ... ] の値) が、ReturnValue のパラメータのフィールドに入る (文字)
 - スクリプトがエラーで終わる (FileMaker が返す結果のコードが 0 以外) と、保存のエラーとして画面に出る (結果の値もメッセージに出る)
 - スクリプトは接続のアカウント (連携用) の権限で動く。画面のユーザーごとの権限にはならない
@@ -165,7 +166,9 @@ LinkField 越しの項目で並べるときはコネクターが並べる (空�
 
 ## やってはいけないこと
 
-- **FileMaker のデータソースで SQL を書かない** (QueryField のモジュール、`CommandType` が `Sql` の ExecuteSqlField)。FileMaker のデータソースでは SQL を実行できない。ExecuteSqlField は上の「スクリプトを実行する」だけ
+- **FileMaker のデータソースで SQL を書かない** (QueryField のモジュール、`CommandType` が `Sql` の ExecuteSqlField)。FileMaker のデータソースでは SQL を実行できない (SQL 文の ExecuteSqlField があるモジュールは保存がエラーになる)。
+  ExecuteSqlField は上の「スクリプトを実行する」だけ
+- **退避つきの削除 (削除したレコードを別の表へ移す設定) を FileMaker のモジュールに付けない** (削除がエラーになる)
 - **DateTimeField を `SaveAsUtc: true` にしない**。FileMaker のタイムスタンプは時差を持たないので、UTC にすると 9 時間ずれる
 - **計算フィールドを入力できるレイアウトに置かない** (保存がエラーになる)
 - **1 回の保存で FileMaker のレコードと DB のテーブルの両方がそろって保存される前提にしない** (上の「保存」)

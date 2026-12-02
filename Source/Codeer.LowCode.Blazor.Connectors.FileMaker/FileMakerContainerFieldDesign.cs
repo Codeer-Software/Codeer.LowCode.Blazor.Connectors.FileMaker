@@ -21,7 +21,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker
 
         /// <summary>
         /// ダウンロードの URL (アプリのルートからの相対)。クエリ module・id・field を付けて GET する。
-        /// ホストはこのパスに、.Server の FileMakerDbAccessor.GetContainerAsync を呼ぶ口を置く。
+        /// ホストはこのパスに、.Server の FileMakerContainers.GetContainerAsync を呼ぶ口を置く。
         /// </summary>
         public const string DownloadUrl = "api/filemaker/containers/download";
 

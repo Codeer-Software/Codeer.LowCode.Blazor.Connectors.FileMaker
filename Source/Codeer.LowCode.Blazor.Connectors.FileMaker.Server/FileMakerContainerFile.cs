@@ -1,6 +1,6 @@
 namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 {
-    /// <summary>オブジェクトフィールドのファイル (<see cref="FileMakerDbAccessor.GetContainerAsync"/> の結果)。</summary>
+    /// <summary>オブジェクトフィールドのファイル (<see cref="FileMakerContainers.GetContainerAsync"/> の結果)。</summary>
     public sealed class FileMakerContainerFile
     {
         internal FileMakerContainerFile(string fileName, byte[] content)

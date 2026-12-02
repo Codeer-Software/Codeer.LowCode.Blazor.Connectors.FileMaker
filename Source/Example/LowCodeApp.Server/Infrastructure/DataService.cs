@@ -9,11 +9,11 @@ namespace LowCodeApp.Server.Infrastructure
 {
     public class DataService : IAuthenticationContext, IAsyncDisposable
     {
+        //FileMaker のデータソースはコネクター、それ以外は DB が受け持つ。
+        //オブジェクトフィールドのダウンロードの口 (FileMakerContainersController) にもこれを渡す
         public DbAccessor DbAccess { get; }
         public TemporaryFileManager TemporaryFileManager { get; }
         public CustomizedModuleDataIO ModuleDataIO { get; }
-        //オブジェクトフィールドのダウンロード (FileMakerContainersController) が使う
-        public FileMakerDbAccessor FileMaker { get; }
         //このリクエストが使うデザイン (最初に参照した時点の版に固定)
         public RequestDesign Design { get; }
         readonly IHttpContextAccessor? _httpContextAccessor;
@@ -23,12 +23,14 @@ namespace LowCodeApp.Server.Infrastructure
         {
             _httpContextAccessor = httpContextAccessor;
             Design = design ?? new RequestDesign();
-            DbAccess = new DbAccessor(SystemConfig.Instance.DataSources);
+            //FileMaker のデータソースはコネクターが受け持つ。表の定義は配られたデザインのメタ情報のファイルから読む
+            var metadataFile = FileMakerMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory);
+            DbAccess = new DbAccessor(SystemConfig.Instance.DataSources)
+            {
+                Connectors = FileMakerConnection.FromDataSources(SystemConfig.Instance.DataSources).Select(e => new FileMakerConnector(e, metadataFile)).ToArray(),
+            };
             TemporaryFileManager = new TemporaryFileManager(DbAccess, SystemConfig.Instance.TemporaryFileTableInfo, FileStorageTable.Storages, this);
-            //FileMaker のデータソースはコネクターが、それ以外は DbAccess が受け持つ。表の定義は配られたデザインのメタ情報のファイルから読む
-            FileMaker = new FileMakerDbAccessor(DbAccess, FileMakerConnection.FromDataSources(SystemConfig.Instance.DataSources),
-                FileMakerMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory));
-            ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, FileMaker, TemporaryFileManager);
+            ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, DbAccess, TemporaryFileManager);
         }
 
         //リクエストの外 (ジョブなど) で、そのユーザーの権限で使う DataService

@@ -15,6 +15,7 @@
     <PackageReference Include="NUnit.Analyzers" Version="3.9.0" />
     <PackageReference Include="NUnit3TestAdapter" Version="4.5.0" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="8.0.8" />
+    <PackageReference Include="Codeer.LowCode.Blazor.DbAccess" Version="0.2.7-connectors.2" />
   </ItemGroup>
 
   <ItemGroup>

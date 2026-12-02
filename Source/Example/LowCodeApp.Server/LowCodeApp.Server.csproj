@@ -6,12 +6,12 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\LowCodeApp.Client\LowCodeApp.Client.csproj" />
-    <PackageReference Include="Codeer.LowCode.Blazor.DbAccess" Version="0.2.5" />
+    <PackageReference Include="Codeer.LowCode.Blazor.DbAccess" Version="0.2.7-connectors.2" />
     <!-- Overrides vulnerable versions that the referenced packages pull in transitively. -->
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Codeer.LowCode.Blazor.Extras.Server" Version="0.32.0" />
+    <PackageReference Include="Codeer.LowCode.Blazor.Extras.Server" Version="0.38.1-connectors.16" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.0" />
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Azure.Storage.Blobs" Version="12.30.1" />

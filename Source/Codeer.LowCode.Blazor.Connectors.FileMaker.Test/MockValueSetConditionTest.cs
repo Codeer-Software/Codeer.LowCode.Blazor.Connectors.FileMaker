@@ -175,7 +175,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //受注への要求 (件数と一覧) は条件の数に関わらず 1 回ずつ
             var orderRequests = h.Mock.Requests.Count(e => e.Segments.Count >= 2 && e.Segments[1] == "Orders");
             Assert.That(orderRequests, Is.LessThanOrEqualTo(2));
-            Assert.That(h.ListRequests("Orders").Select(e => e.Query["$filter"].Split(" eq ").Length - 1), Is.All.LessThanOrEqualTo(ODataTranslator.JoinBatchSize));
+            Assert.That(h.ListRequests("Orders").Select(e => e.Query["$filter"].Split(" eq ").Length - 1), Is.All.LessThanOrEqualTo(OData.JoinBatchSize));
         }
 
         // ---------------------------------------------------------------- 指摘 3: 結合先の読み出しの MaxRows

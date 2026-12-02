@@ -46,7 +46,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 定義はmetadataから作り列は全部nullableで計算フィールドとROWIDは読み取り専用()
         {
-            var tables = (await _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName))!;
+            var tables = (await _h.Connector.GetTableDefinitionsAsync())!;
 
             Assert.That(tables.Select(e => e.Name), Is.EqualTo(new[] { "Customers", "Products", "Orders", "OrderLines", "Staff", "AuditLog" }));
             var customers = tables[0].Columns.ToDictionary(e => e.Name);
@@ -65,7 +65,6 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var log = await _h.Connection.GetTableDefinitionAsync("AuditLog");
             Assert.That(log.KeyColumns, Is.EqualTo(new[] { "ROWID" }));
             Assert.That(log.Columns.Where(e => e.IsReadOnly).Select(e => e.Name), Is.EqualTo(new[] { "ROWID" }));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
         }
 
         // ---------------------------------------------------------------- 全件・比較
@@ -87,7 +86,6 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 Assert.That(Field<BooleanFieldData>(item, "IsActive")?.Value, Is.EqualTo(row.Number("IsActive") == 1m));
                 Assert.That(Field<DateTimeFieldData>(item, "LastUpdated")?.Value, Is.EqualTo(row["UpdatedAt"]));
             }
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
         }
 
         static bool Compare(decimal? value, MatchComparison comparison, decimal operand)

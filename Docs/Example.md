@@ -6,7 +6,7 @@ FileMaker のモックにつないで、顧客・商品・受注 (明細つき)�
 
 | フォルダ | 内容 |
 |---|---|
-| `LowCodeApp.Server` / `LowCodeApp.Client` / `LowCodeApp.Client.Shared` | Web アプリ。コネクターの組み込みは `LowCodeApp.Server/Infrastructure/DataService.cs` の 2 行 |
+| `LowCodeApp.Server` / `LowCodeApp.Client` / `LowCodeApp.Client.Shared` | Web アプリ。コネクターの組み込みは `LowCodeApp.Server/Infrastructure/DataService.cs` (`DbAccessor` の `Connectors` に `FileMakerConnector` を渡す所) |
 | `LowCodeApp.Designer` | コネクターを組み込んだデザイナ |
 | `Design` | デザインのプロジェクト (`app.clprj`)。モジュール `Customer` / `Product` / `Order` / `OrderLine` / `Staff` / `AuditLog` (FileMaker)、`OrderByProduct` / `SalesByCustomer` / `OrderCountScript` (見本の画面) と `AppUser` (ログインするユーザー・SQLite) |
 | `Data/main.sql` | ログインするユーザーの表と、最初のユーザー (admin / admin)・FileMaker のアカウントでログインするユーザー (山田 太郎) |
@@ -102,7 +102,7 @@ dotnet run --project Source/Example/LowCodeApp.Server --launch-profile http
 そのほかの見本:
 
 - 受注の一覧に顧客の会社名 (リンク越しの項目 `Customer.CompanyName`) を出し、会社名で検索・並べ替えます (並びはページフレームの受注のリンクの設定)
-- オブジェクトフィールドのダウンロードの口は `LowCodeApp.Server/Controllers/FileMakerContainersController.cs` (中で `FileMakerDbAccessor.GetContainerAsync`)。
+- オブジェクトフィールドのダウンロードの口は `LowCodeApp.Server/Controllers/FileMakerContainersController.cs` (中で `FileMakerContainers.GetContainerAsync`)。
   フィールドの型は `LowCodeApp.Client.Shared` が参照する `Codeer.LowCode.Blazor.Connectors.FileMaker` にあり、`AppInfoService` (クライアント) と `Program.cs` (サーバー) で `FileMakerFieldsInitializer.Initialize()` を呼びます。
   一覧・詳細ではファイルがあるかを読まないので、詳細には「ダウンロード」のリンクが出ます (ファイルが無ければ見つからない応答)
 - 顧客の「状態」は、FileMaker の値一覧 `顧客ステータス` を写した Enum (`Design/Enums/顧客ステータス.enum.json`) の選択です。画面には表示 (取引中など)、FileMaker には値 (Active など) が入ります

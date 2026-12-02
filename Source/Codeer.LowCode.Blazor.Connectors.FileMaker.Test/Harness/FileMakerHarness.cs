@@ -1,9 +1,11 @@
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DbAccess;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Design;
 using Codeer.LowCode.Blazor.Repository.Match;
+using Codeer.LowCode.Blazor.SystemSettings;
 using System.Reflection;
 using System.Text.Json.Nodes;
 
@@ -13,6 +15,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
     public static class TestConnections
     {
         public const string DataSourceName = "FM";
+
+        /// <summary>本体に渡す設定のデータソース (コネクターのデータソース 1 つ)。</summary>
+        public static DataSource[] DataSources => new[] { new DataSource { Name = DataSourceName, DataSourceType = DataSourceType.Connector, ConnectionString = "Provider=FileMaker" } };
 
         internal static FileMakerConnectionSettings CreateSettings(Action<FileMakerConnectionSettings>? edit = null)
         {
@@ -42,17 +47,17 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
     }
 
     /// <summary>
-    /// 本体の ModuleDataIO を FileMakerDbAccessor (中身は FakeFileMaker) で動かす。データソース名は "FM"。
+    /// 本体の ModuleDataIO を FileMakerConnector (中身は FakeFileMaker。DbAccessor のコネクターにする) で動かす。データソース名は "FM"。
     /// モジュール: Country / Region (Country へのリンク) / Customer (Region へのリンク・Region.Country の 2 段) /
     /// CustomerLocked (LastModified で楽観ロック) / CustomerSoft (Deleted で論理削除) / CustomerCalc (計算フィールド Total) / Log (主キーなし = ROWID) / OrderLine (複合キー)
     /// </summary>
     public sealed class FileMakerHarness : IDisposable
     {
         public FakeFileMaker Fake { get; } = new();
-        public RecordingDbAccessor Inner { get; } = new();
         public List<TimeSpan> Delays { get; } = new();
         internal FileMakerConnection Connection { get; }
-        public FileMakerDbAccessor Accessor { get; }
+        public FileMakerConnector Connector { get; }
+        public DbAccessor Accessor { get; }
         public DesignData Design { get; }
         public ModuleDataIO IO { get; }
 
@@ -65,7 +70,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
         public FileMakerHarness(Action<FileMakerConnectionSettings>? edit = null, FileMakerMetadataFile? metadataFile = null)
         {
             Connection = TestConnections.Create(Fake, Delays, edit);
-            Accessor = new FileMakerDbAccessor(Inner, new[] { Connection }, metadataFile);
+            Connector = new FileMakerConnector(Connection, metadataFile);
+            Accessor = new DbAccessor(TestConnections.DataSources) { Connectors = new[] { Connector } };
             Design = CreateDesign();
             IO = new ModuleDataIO(Design, new Auth(), Accessor, null!);
         }

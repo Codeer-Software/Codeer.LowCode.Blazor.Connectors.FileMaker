@@ -10,6 +10,6 @@ namespace LowCodeApp.Designer
     {
         //FileMaker のデータソースはコネクターが、それ以外は DbAccessor が受け持つ
         public IDbAccessor Create(DataSource[] dataSources)
-            => FileMakerDesignerInitializer.CreateDbAccessor(new DbAccessor(dataSources), dataSources);
+            => new DbAccessor(dataSources) { Connectors = FileMakerDesignerInitializer.CreateConnectors(dataSources) };
     }
 }

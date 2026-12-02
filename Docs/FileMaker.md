@@ -39,14 +39,14 @@ FileMaker で実行される主体は、この連携用のアカウントです�
   "DataSources": [
     {
       "Name": "FileMaker",
-      "DataSourceType": "PostgreSQL",
+      "DataSourceType": "Connector",
       "ConnectionString": "Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Password=xxxxxxxx"
     }
   ]
 }
 ```
 
-`DataSourceType` は `PostgreSQL` にします (FileMaker 用の値はありません。コネクターが PostgreSQL の書き方で組まれた問い合わせを読み替えます)。
+`DataSourceType` は `Connector` にします (データベースではないデータソースの種別です)。FileMaker の接続かどうかは `ConnectionString` の `Provider=FileMaker` で見分けます。
 
 | キー | 必須 | 内容 |
 |---|---|---|
@@ -70,23 +70,27 @@ FileMaker で実行される主体は、この連携用のアカウントです�
 
 ### アプリ (サーバー)
 
-`ModuleDataIO` に渡す `IDbAccessor` を `FileMakerDbAccessor` で包みます。
+`ModuleDataIO` に渡す `DbAccessor` に、FileMaker のコネクター (`FileMakerConnector`) を渡します (`Connectors`)。
 
 ```csharp
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 
-DbAccess = new DbAccessor(SystemConfig.Instance.DataSources);
-var fileMaker = new FileMakerDbAccessor(DbAccess, FileMakerConnection.FromDataSources(SystemConfig.Instance.DataSources),
-    FileMakerMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory));
-ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, fileMaker, TemporaryFileManager);
+var metadataFile = FileMakerMetadataFile.FromDeployedDesign(SystemConfig.Instance.DesignFileDirectory);
+DbAccess = new DbAccessor(SystemConfig.Instance.DataSources)
+{
+    Connectors = FileMakerConnection.FromDataSources(SystemConfig.Instance.DataSources).Select(e => new FileMakerConnector(e, metadataFile)).ToArray(),
+};
+ModuleDataIO = new CustomizedModuleDataIO(Design.DesignData, this, DbAccess, TemporaryFileManager);
 ```
 
-3 つ目の引数で、表の定義 (メタ情報) を配られたデザインから読みます (下の「メタ情報はファイルから読む」)。
-3 つ目の引数を省くと、アプリは動き始めてから最初の 1 回 FileMaker の `$metadata` を読み、動いている間持ち続けます (FileMaker でフィールドを変えたらアプリの再起動が要ります)。
+ほかのコネクター (NetSuite など) も使うときは、同じ `Connectors` の配列に並べます。
+`FileMakerConnector` の 2 つ目の引数で、表の定義 (メタ情報) を配られたデザインから読みます (下の「メタ情報はファイルから読む」)。
+2 つ目の引数を省くと、アプリは動き始めてから最初の 1 回 FileMaker の `$metadata` を読み、動いている間持ち続けます (FileMaker でフィールドを変えたらアプリの再起動が要ります)。
 
 ### デザイナ
 
-`IDbAccessorFactory` の実装で `IDbAccessor` を包みます。
+`IDbAccessorFactory` の実装で、`DbAccessor` に FileMaker のコネクターを渡します。
 
 ```csharp
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Designer;
@@ -94,7 +98,7 @@ using Codeer.LowCode.Blazor.Connectors.FileMaker.Designer;
 public class DbAccessorFactory : IDbAccessorFactory
 {
     public IDbAccessor Create(DataSource[] dataSources)
-        => FileMakerDesignerInitializer.CreateDbAccessor(new DbAccessor(dataSources), dataSources);
+        => new DbAccessor(dataSources) { Connectors = FileMakerDesignerInitializer.CreateConnectors(dataSources) };
 }
 ```
 
@@ -109,7 +113,7 @@ protected override void OnStartup(StartupEventArgs e)
 }
 ```
 
-FileMaker 以外のデータソースは、包んだ `DbAccessor` がこれまでどおり処理します。
+FileMaker 以外のデータソースは、`DbAccessor` がこれまでどおり処理します。
 
 組み込んだデザイナの見本は [Source/Example/LowCodeApp.Designer](../Source/Example/LowCodeApp.Designer) にあります (`App.xaml.cs` と `DbAccessorFactory.cs`)。
 
@@ -200,7 +204,7 @@ FileField・ImageField には結べません。フィールド 1 つがオブジ
 組み込み (アプリ):
 
 1. クライアント (Blazor) のプロジェクトに `Codeer.LowCode.Blazor.Connectors.FileMaker` を追加し、クライアントとサーバーの起動時に `FileMakerFieldsInitializer.Initialize()` を呼びます (デザインを読む前。デザイナは `.Designer` の `Initialize` が呼びます)
-2. ダウンロードの口をアプリに置きます。パスは `FileMakerContainerFieldDesign.DownloadUrl` (クエリ `module`・`id`・`field` の GET)。中で `FileMakerDbAccessor.GetContainerAsync` を呼びます。
+2. ダウンロードの口をアプリに置きます。パスは `FileMakerContainerFieldDesign.DownloadUrl` (クエリ `module`・`id`・`field` の GET)。中で `FileMakerContainers.GetContainerAsync` を呼びます (1 つ目の引数は、上で FileMaker のコネクターを渡した `DbAccessor`)。
    これが、現在の利用者がそのレコードのそのフィールドを読めるか (モジュール・行・フィールドの権限、論理削除) を本体の通常の読み出しで確かめてから、FileMaker から中身を読みます。
    読めない・ファイルが無い・対象が違うときは null を返します
 
@@ -209,7 +213,7 @@ FileField・ImageField には結べません。フィールド 1 つがオブジ
 [HttpGet(FileMakerContainerFieldDesign.DownloadUrl)]
 public async Task<IActionResult> DownloadAsync(string? module, string? id, string? field)
 {
-    var file = await _dataService.FileMaker.GetContainerAsync(_dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field);
+    var file = await FileMakerContainers.GetContainerAsync(_dataService.DbAccess, _dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field);
     if (file == null) return NotFound();
     Response.Headers.XContentTypeOptions = "nosniff";
     return File(file.Content, "application/octet-stream", SafeFileName(file.FileName));   //名前からパスの区切り・制御文字を外す
@@ -321,9 +325,11 @@ ExecuteSqlField を「ストアドプロシージャ」にすると、FileMaker 
 | 出力・戻り値のパラメータ | スクリプトの結果 (Exit Script の値) |
 
 - 要求は `POST {db}/Script.{スクリプト名}` です。HTTP の成否とスクリプトの結果を別に見ます。スクリプトが 0 以外のコードで終わったときは、コードと結果の入ったエラーにします
+- 引数の値は、パラメータに結んだフィールドの値のまま送ります (文字は文字・数値は数値・真偽は 1 / 0・日付は `yyyy-MM-dd`・時刻は `HH:mm:ss`・日時は `yyyy-MM-ddTHH:mm:ssZ` の文字。パラメータの型の設定は使いません)
 - スクリプトは連携用のアカウントの権限で動きます
 - 実行は 1 回だけ送ります (やり直しません)。応答を受け取れなかったときは `WriteResultUnknown` のエラーです。FileMaker 側で結果を確かめてください
 - 表を持たない実行用のモジュール (入力のフィールドと結果のフィールド・ボタンだけ) に置くと、ボタンでスクリプトだけが動きます。見本は Example の `OrderCountScript` です
+- スクリプトは保存のロールバックで戻りません。レコードの保存と一緒に動かす設定 (保存の前・後) では、スクリプトが失敗しても FileMaker に書き込み済みのレコードは残ります (下の「保存」)
 
 ## FileMaker のアカウントでのログイン
 
@@ -370,7 +376,8 @@ switch (result.Status)
 - **FileMaker への保存はレコード 1 件ごとに確定します。ロールバックはしません。** 同じ保存の中のほかの処理が失敗しても戻りません。
   親と明細を一緒に保存する画面や、FileMaker と DB を一緒に書く画面は、途中まで保存された状態が起こりえます
   (保存がデータソースごとに確定するのは、DB のデータソースを 2 つ使うときと同じです)。そろっていないと困る組み合わせは、画面を分けてください
-- 一括の追加は 1 件ずつ作ります。途中で失敗したときは、エラーのメッセージに作成済みの件数と主キーが入ります (作成済みのレコードは残ります)。照合してから続きを保存してください
+- 一括の追加も 1 件ずつ作ります。保存が途中で失敗したとき、FileMaker に書き込み済みのレコードは残ります。どのレコードが残ったかは保存の結果 (`ModuleSubmitResult.UnrevertedRecords`) に入るので、
+  アプリ (ホスト) がそれを利用者に伝えます (見本は Example の `ExceptionHandlerUtils`)。照合してから続きを保存してください
 - **楽観ロックは「先に確かめる」だけです。** 版などの条件が付いた更新・削除は、条件に合うレコードがあるかを先に確かめてから書きます。
   確かめてから書くまでのわずかな間に入った別の更新は防げません。FileMaker の OData API には条件つきの更新がありますが、
   確かめてから書くまでが一度に行われるか・更新した件数が必ず返るかがまだ確かめられていないため、いまは使っていません
@@ -418,7 +425,8 @@ switch (result.Status)
 - 楽観ロックは先に確かめるだけで、確かめてから書くまでの間の更新は防げません (FileMaker の条件つきの更新は、動きを確かめるまで使いません)
 - FileMaker が返す URL (続きのページ・作成したレコードの場所) は、`Host` と同じサーバーの `Database` のファイルの下を指すときだけ使います
 - 主キーが複数のフィールドの表は読むだけです
-- ExecuteSqlField・QueryField などの SQL を直接書く機能は使えません (ExecuteSqlField はスクリプトの実行だけ)
+- ExecuteSqlField・QueryField などの SQL を直接書く機能は使えません (ExecuteSqlField はスクリプトの実行だけ。上の「スクリプトの実行」)。
+  SQL 文の ExecuteSqlField を置いたモジュールは保存できず、退避つきの削除 (削除したレコードを別の表へ移す設定) も使えません
 - オブジェクトフィールドを FileField・ImageField に結べません (専用のフィールド FileMakerContainerField で扱います)。CLB のファイルのフィールドは、ファイルの中身をレコードの外の保存先に置き、レコードにはファイルの番号と名前を持つ作りで、
   保存先はどのレコードのファイルかを知りません (FileMaker のレコードの中のオブジェクトフィールドを保存先にできません)
 - オブジェクトフィールドのファイル名は、読み直さない保存の直後のほかは画面に出ません (一覧・詳細でファイルがあるかを読まないため)。名前は計算フィールドで出してください
