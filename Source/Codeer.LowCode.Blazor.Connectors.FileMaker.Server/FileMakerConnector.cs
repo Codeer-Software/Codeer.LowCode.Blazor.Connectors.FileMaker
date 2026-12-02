@@ -205,15 +205,15 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 
         // ---------------------------------------------------------------- 書き込み
 
-        public async Task<object[]> InsertAsync(ConnectorInsertCommand command)
+        public async Task<ConnectorInsertResult> InsertAsync(ConnectorInsertCommand command)
         {
-            var definition = await GetDefinitionAsync(command.Table);
-            if (!definition.IsWritable || 1 < command.IdColumnNames.Count) throw CompositeKey(definition);
+            var definition = await GetDefinitionAsync(command.TableName);
+            if (!definition.IsWritable || 1 < command.KeyColumnNames.Count) throw CompositeKey(definition);
             var keyColumn = definition.KeyColumns[0];
-            if (command.IdColumnNames.Count != 1 || command.IdColumnNames[0] != keyColumn) throw IdNotKey(definition);
+            if (command.KeyColumnNames.Count != 1 || command.KeyColumnNames[0] != keyColumn) throw IdNotKey(definition);
 
             var body = CreateBody(definition, command.Values, true);
-            var created = await _connection.CreateAsync(command.Table, body);
+            var created = await _connection.CreateAsync(command.TableName, body);
             var keyDefinition = definition.FindColumn(keyColumn)!;
             //キーは応答の本文から読む。本文が無い (204)・本文にキーの列が無い (ROWID は既定の応答に入らない) ときは Location の URL で読み直す。
             //ここから先は書けたあとなので、キーを読めなければ「作成は済んだがキーが分からない」(POST は再送しない)
@@ -222,36 +222,37 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             {
                 if (created.Row is { } row && row.TryGetProperty(keyColumn, out var element)) key = ConvertResult(definition.Name, keyDefinition, element);
                 if (key == null && !string.IsNullOrEmpty(created.Location) &&
-                    await _connection.ReadCreatedAsync(command.Table, created.Location, keyColumn) is { } reread && reread.TryGetProperty(keyColumn, out var rereadKey))
+                    await _connection.ReadCreatedAsync(command.TableName, created.Location, keyColumn) is { } reread && reread.TryGetProperty(keyColumn, out var rereadKey))
                     key = ConvertResult(definition.Name, keyDefinition, rereadKey);
             }
             catch (FileMakerException e)
             {
-                throw new FileMakerException($"FileMaker created a record in '{command.Table}' but its key '{keyColumn}' could not be read ({e.Message}). Check the record in FileMaker before retrying.", FileMakerErrorKind.WriteResultUnknown, e);
+                throw new FileMakerException($"FileMaker created a record in '{command.TableName}' but its key '{keyColumn}' could not be read ({e.Message}). Check the record in FileMaker before retrying.", FileMakerErrorKind.WriteResultUnknown, e);
             }
             if (key == null)
-                throw new FileMakerException($"FileMaker created a record in '{command.Table}' but did not return its key '{keyColumn}'. Check the record in FileMaker before retrying.", FileMakerErrorKind.WriteResultUnknown);
-            return new[] { key };
+                throw new FileMakerException($"FileMaker created a record in '{command.TableName}' but did not return its key '{keyColumn}'. Check the record in FileMaker before retrying.", FileMakerErrorKind.WriteResultUnknown);
+            return new ConnectorInsertResult { KeyValues = new[] { key } };
         }
 
-        public async Task<bool> UpdateAsync(ConnectorUpdateCommand command)
+        public async Task<ConnectorUpdateResult> UpdateAsync(ConnectorUpdateCommand command)
         {
-            var definition = await GetWritableDefinitionAsync(command.Table, command.Key);
+            var definition = await GetWritableDefinitionAsync(command.TableName, command.Key);
             var body = CreateBody(definition, command.Values, false);
             var key = GetKeyLiteral(definition, command.Key[0].Value);
             //送る列が無い (オブジェクトフィールドの読んだままの値だけ) なら書かない。行があるかだけ数えて返す
-            if (IsEmptyBody(body)) return await CountAsync(definition, command) != 0;
+            if (IsEmptyBody(body)) return new ConnectorUpdateResult { IsUpdated = await CountAsync(definition, command) != 0 };
             //キーのほかに条件 (楽観ロックの版・削除済みでないこと) が付いた更新は、条件に合う行があるかを先に数えて ($count) 確かめてから、キー指定で書く。
             //確かめてから書くまでの間に別の更新が入ることは防げない。$filter つきの PATCH は公式にあるが、何行変わったかの返り方を実物で確かめるまで使わない
-            if ((command.ExpectedVersion != null || command.Where != null) && await CountAsync(definition, command) == 0) return false;
-            return await _connection.UpdateAsync(command.Table, key, body);
+            if ((command.ExpectedVersion != null || command.Where != null) && await CountAsync(definition, command) == 0) return new ConnectorUpdateResult { IsUpdated = false };
+            return new ConnectorUpdateResult { IsUpdated = await _connection.UpdateAsync(command.TableName, key, body) };
         }
 
-        public async Task DeleteAsync(ConnectorDeleteCommand command)
+        public async Task<ConnectorDeleteResult> DeleteAsync(ConnectorDeleteCommand command)
         {
-            var definition = await GetWritableDefinitionAsync(command.Table, command.Key);
+            var definition = await GetWritableDefinitionAsync(command.TableName, command.Key);
             //無い行の削除 (404) は何もしない
-            await _connection.DeleteAsync(command.Table, GetKeyLiteral(definition, command.Key[0].Value));
+            await _connection.DeleteAsync(command.TableName, GetKeyLiteral(definition, command.Key[0].Value));
+            return new ConnectorDeleteResult();
         }
 
         async Task<FileMakerTableDefinition> GetWritableDefinitionAsync(string table, List<ConnectorColumnValue> key)
@@ -278,7 +279,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         //更新のキー・版・条件に合う行の数
         async Task<int> CountAsync(FileMakerTableDefinition definition, ConnectorUpdateCommand command)
         {
-            var scope = await ODataBuilder.ScopeAsync(new ConnectorRowSource { Table = command.Table }, GetDefinitionAsync);
+            var scope = await ODataBuilder.ScopeAsync(new ConnectorRowSource { TableName = command.TableName }, GetDefinitionAsync);
             var conditions = new List<ConnectorCondition>
             {
                 new ConnectorCompareCondition { Column = new() { Name = command.Key[0].ColumnName }, Comparison = ConnectorComparison.Equal, Value = command.Key[0].Value! },
@@ -294,7 +295,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             if (command.Where != null) conditions.Add(command.Where);
             var filter = await ODataBuilder.WhereAsync(conditions.Count == 1 ? conditions[0] : new ConnectorAndCondition { Conditions = conditions }, scope, GetDefinitionAsync);
             if (OData.HasInSet(filter)) throw new FileMakerException($"The condition of the update is not supported for a FileMaker data source (table '{definition.Name}').");
-            return await ODataExecutor.CountAsync(_connection, command.Table, filter);
+            return await ODataExecutor.CountAsync(_connection, command.TableName, filter);
         }
 
         static bool IsEmptyBody(byte[] body) => body.Length == 2 && body[0] == (byte)'{' && body[1] == (byte)'}';
@@ -411,9 +412,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 throw new FileMakerException($"FileMaker script '{call.Name}' failed (error {result.Code.ToString(CultureInfo.InvariantCulture)})" +
                     (string.IsNullOrEmpty(result.ResultParameter) ? "." : $": {result.ResultParameter}"), FileMakerErrorKind.InvalidRequest, null, result.Code.ToString(CultureInfo.InvariantCulture));
 
-            var procedureResult = new ConnectorProcedureResult { ReturnValue = result.ResultParameter };
-            foreach (var name in call.OutputNames) procedureResult.Outputs[name] = result.ResultParameter;
-            return procedureResult;
+            return new ConnectorProcedureResult { ReturnValue = result.ResultParameter, OutputValues = call.OutputNames.Select(_ => (object?)result.ResultParameter).ToArray() };
         }
 
         //スクリプトの引数 (scriptParameterValue の値の JSON)。引数が無ければ null (本文を空にする)

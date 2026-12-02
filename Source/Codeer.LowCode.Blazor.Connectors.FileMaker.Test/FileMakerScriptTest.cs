@@ -56,7 +56,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(request.Body, Is.Empty);
             Assert.That(request.Header("Authorization"), Does.StartWith("Basic "));
             Assert.That(result.ReturnValue, Is.EqualTo("pong"));
-            Assert.That(result.Outputs["result"], Is.EqualTo("pong"));
+            Assert.That(result.OutputValues, Is.EqualTo(new object?[] { "pong" }));
         }
 
         [Test]
@@ -100,7 +100,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             Assert.That(_fake.Requests.Single().Body, Is.EqualTo("""{"scriptParameterValue":{"a":"x","b":"y"}}"""));
             Assert.That(result.ReturnValue, Is.EqualTo("OK"));
-            Assert.That(result.Outputs, Is.EqualTo(new Dictionary<string, object?> { ["b"] = "OK", ["c"] = "OK" }));
+            Assert.That(result.OutputValues, Is.EqualTo(new object?[] { "OK", "OK" }));
         }
 
         [Test]

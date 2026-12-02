@@ -22,12 +22,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         static ConnectorColumnRef C(string name, int? join = null) => new() { Name = name, JoinId = join };
 
         static ConnectorSelectQuery Query(string table, ConnectorCondition? where, params string[] columns)
-            => new() { Source = new ConnectorRowSource { Table = table, Where = where }, Columns = columns.Select(e => C(e)).ToList() };
+            => new() { Source = new ConnectorRowSource { TableName = table, Where = where }, Columns = columns.Select(e => C(e)).ToList() };
 
         static ConnectorColumnOrder Order(string name, bool descending = false, int? join = null) => new() { Column = C(name, join), IsDescending = descending };
 
         static ConnectorJoin Join(int id, string table, ConnectorColumnRef from, string to, bool asText = false)
-            => new() { JoinId = id, Table = table, FromColumn = from, ToColumnName = to, CompareAsText = asText };
+            => new() { JoinId = id, TableName = table, FromColumn = from, ToColumnName = to, CompareAsText = asText };
 
         static ConnectorCompareCondition Cmp(string column, ConnectorComparison comparison, object value, int? join = null)
             => new() { Column = C(column, join), Comparison = comparison, Value = value };
@@ -41,7 +41,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         static ConnectorOuterColumnCondition Outer(string column, string outerColumn, ConnectorComparison comparison = ConnectorComparison.Equal)
             => new() { Column = C(column), Comparison = comparison, OuterColumn = C(outerColumn) };
         static ConnectorExistsCondition Exists(string table, ConnectorCondition? where, bool isNot = false, params ConnectorJoin[] joins)
-            => new() { Source = new ConnectorRowSource { Table = table, Where = where, Joins = joins.ToList() }, IsNot = isNot };
+            => new() { Source = new ConnectorRowSource { TableName = table, Where = where, Joins = joins.ToList() }, IsNot = isNot };
 
         static Task<ODataRead> Build(ConnectorSelectQuery query) => ODataBuilder.SelectAsync(query, GetDefinition);
 
@@ -554,7 +554,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var query = new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "Customer", Where = Cmp("CreditLimit", ConnectorComparison.GreaterThan, 5m) },
+                Source = new ConnectorRowSource { TableName = "Customer", Where = Cmp("CreditLimit", ConnectorComparison.GreaterThan, 5m) },
                 Limit = 3,
             };
             query.Source.Joins.Add(RegionJoin);
@@ -617,7 +617,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var count = await Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "Customer" },
+                Source = new ConnectorRowSource { TableName = "Customer" },
                 Measures = new() { Measure(AggregateFunction.Count) },
             });
             Assert.That(count.Groups, Is.Empty);
@@ -627,7 +627,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //候補の順 (本体が値を軸の列の型に直して渡す) はそのまま計画に載り、実行のときにメモリで並べる
             var rank = await Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "Customer" },
+                Source = new ConnectorRowSource { TableName = "Customer" },
                 Groups = new() { new ConnectorAggregateGroup { Column = C("RegionCode") } },
                 Measures = new() { Measure(AggregateFunction.Count) },
                 OrderBy = new() { new ConnectorGroupListOrder { GroupIndex = 0, Values = new() { "B", "A" } }, new ConnectorGroupValueOrder { GroupIndex = 0 } },
@@ -641,7 +641,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var plan = await Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "Customer", Where = new ConnectorNoRowsCondition() },
+                Source = new ConnectorRowSource { TableName = "Customer", Where = new ConnectorNoRowsCondition() },
                 Measures = new() { Measure(AggregateFunction.Count) },
             });
             Assert.That(plan.IsEmpty, Is.True);
@@ -661,7 +661,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var plan = await Aggregate(new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "Customer" },
+                Source = new ConnectorRowSource { TableName = "Customer" },
                 Groups = new() { new ConnectorAggregateGroup { Column = C(column), Bucket = bucket, FiscalYearStartMonth = fiscalStart, UtcOffsetMinutes = offset } },
                 Measures = new() { Measure(AggregateFunction.Count) },
                 OrderBy = new() { new ConnectorGroupEmptyLastOrder { GroupIndex = 0 }, new ConnectorGroupValueOrder { GroupIndex = 0 } },
@@ -707,7 +707,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var query = new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "Customer" },
+                Source = new ConnectorRowSource { TableName = "Customer" },
                 Groups = new() { new ConnectorAggregateGroup { Column = C("StartDate"), Bucket = DateBucket.Year, FiscalYearStartMonth = month } },
                 Measures = new() { Measure(AggregateFunction.Count) },
             };
@@ -720,7 +720,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var query = new ConnectorAggregateQuery
             {
-                Source = new ConnectorRowSource { Table = "Customer" },
+                Source = new ConnectorRowSource { TableName = "Customer" },
                 Groups = new() { new ConnectorAggregateGroup { Column = C("Name"), Bucket = DateBucket.Month } },
                 Measures = new() { Measure(AggregateFunction.Count) },
             };
@@ -730,7 +730,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
         static ConnectorAggregateQuery MonthQuery(string table = "Customer", string column = "StartDate") => new()
         {
-            Source = new ConnectorRowSource { Table = table },
+            Source = new ConnectorRowSource { TableName = table },
             Groups = new() { new ConnectorAggregateGroup { Column = C(column), Bucket = table == "Customer" ? DateBucket.Month : null } },
             Measures = new() { Measure(AggregateFunction.Count) },
         };

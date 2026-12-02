@@ -34,7 +34,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         //1 列目の値の一覧
         async Task<List<object?[]>> SelectAsync(string table, ConnectorCondition? where, ConnectorJoin? join, params ConnectorColumnRef[] columns)
         {
-            var query = new ConnectorSelectQuery { Source = new ConnectorRowSource { Table = table, Where = where }, Columns = columns.ToList() };
+            var query = new ConnectorSelectQuery { Source = new ConnectorRowSource { TableName = table, Where = where }, Columns = columns.ToList() };
             if (join != null) query.Source.Joins.Add(join);
             return (await _h.Connector.SelectAsync(query)).Rows;
         }
@@ -100,7 +100,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(notInList, Is.EqualTo(ProductCodes(e => ReleaseDate(e) != null && ReleaseDate(e) != new DateOnly(2020, 4, 1))));
         }
 
-        static ConnectorJoin ProductJoin => new() { JoinId = 0, Table = "Products", FromColumn = C("ProductCode"), ToColumnName = "ProductCode" };
+        static ConnectorJoin ProductJoin => new() { JoinId = 0, TableName = "Products", FromColumn = C("ProductCode"), ToColumnName = "ProductCode" };
 
         [TestCase("ne", true)]
         [TestCase("notin", true)]
@@ -154,7 +154,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             {
                 Source = new ConnectorRowSource
                 {
-                    Table = "Customers",
+                    TableName = "Customers",
                     Where = new ConnectorOuterColumnCondition { Column = C("UpdatedAt"), Comparison = ConnectorComparison.Equal, OuterColumn = C("発売日") },
                 },
                 IsNot = isNot,
@@ -177,7 +177,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //C-001 の更新日時は 2026-01-01T00:00。時刻のある日時 (C-900) は結合先が無い
             _h.Mock.AddRow("Products", new Dictionary<string, object?> { ["ProductCode"] = "P-900", ["ProductName"] = "新商品", ["UnitPrice"] = 1m, ["発売日"] = new DateOnly(2026, 1, 1) });
             _h.Mock.AddRow("Customers", new Dictionary<string, object?> { ["CustomerID"] = "C-900", ["会社名"] = "時刻つき", ["UpdatedAt"] = WithTime });
-            var join = new ConnectorJoin { JoinId = 0, Table = "Products", FromColumn = C("UpdatedAt"), ToColumnName = "発売日" };
+            var join = new ConnectorJoin { JoinId = 0, TableName = "Products", FromColumn = C("UpdatedAt"), ToColumnName = "発売日" };
 
             var rows = (await SelectAsync("Customers", null, join, C("CustomerID"), C("ProductName", 0))).ToDictionary(e => (string)e[0]!, e => (string?)e[1]);
 
@@ -190,7 +190,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 日付の列から日時の列への結合はその日の0時の行に結合する()
         {
             _h.Mock.AddRow("Products", new Dictionary<string, object?> { ["ProductCode"] = "P-900", ["ProductName"] = "新商品", ["UnitPrice"] = 1m, ["発売日"] = new DateOnly(2026, 1, 1) });
-            var join = new ConnectorJoin { JoinId = 0, Table = "Customers", FromColumn = C("発売日"), ToColumnName = "UpdatedAt" };
+            var join = new ConnectorJoin { JoinId = 0, TableName = "Customers", FromColumn = C("発売日"), ToColumnName = "UpdatedAt" };
 
             var rows = (await SelectAsync("Products", null, join, C("ProductCode"), C("会社名", 0))).ToDictionary(e => (string)e[0]!, e => (string?)e[1]);
 

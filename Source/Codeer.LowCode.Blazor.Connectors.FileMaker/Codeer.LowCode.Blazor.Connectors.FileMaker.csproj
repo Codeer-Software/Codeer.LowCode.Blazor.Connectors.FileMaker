@@ -28,7 +28,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<PackageReference Include="Codeer.LowCode.Blazor" Version="1.3.76-connectors.20" />
+		<PackageReference Include="Codeer.LowCode.Blazor" Version="1.3.76-connectors.21" />
 	</ItemGroup>
 
 	<ItemGroup>

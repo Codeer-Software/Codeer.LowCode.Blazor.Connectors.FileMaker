@@ -46,7 +46,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 
         internal static async Task<Scope> ScopeAsync(ConnectorRowSource source, Func<string, Task<FileMakerTableDefinition>> getDefinition)
         {
-            var scope = new Scope { Table = source.Table, Definition = await getDefinition(source.Table) };
+            var scope = new Scope { Table = source.TableName, Definition = await getDefinition(source.TableName) };
             scope.Aliases[MainAlias] = scope.Definition;
             foreach (var join in source.Joins)
             {
@@ -54,13 +54,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 if (scope.Aliases.ContainsKey(alias)) throw new FileMakerException($"The query has two joins with the same number ({join.JoinId}).");
                 //結合の元は主表か、先に並んだ結合
                 var from = scope.Resolve(join.FromColumn);
-                var definition = await getDefinition(join.Table);
+                var definition = await getDefinition(join.TableName);
                 OData.CheckColumn(definition, join.ToColumnName);
                 scope.Aliases[alias] = definition;
                 //数と文字の結合 (CompareAsText) は、突き合わせを値の文字で行うので同じ扱いになる (数の 1 と文字の "01" は結ばない)
                 scope.Joins.Add(new ODataJoin
                 {
-                    Table = join.Table,
+                    Table = join.TableName,
                     Alias = alias,
                     SourceAlias = from.Alias,
                     SourceColumn = from.Column,
@@ -392,7 +392,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             if (query.WithinGroupsOf != null)
             {
                 if (!allowWithin || query.WithinGroupsOf.WithinGroupsOf != null) throw NotSupported("Nested aggregation within the groups of another aggregation");
-                if (query.WithinGroupsOf.Source.Table != query.Source.Table) throw NotSupported("Aggregation within the groups of another table");
+                if (query.WithinGroupsOf.Source.TableName != query.Source.TableName) throw NotSupported("Aggregation within the groups of another table");
                 plan.Within = await AggregateAsync(query.WithinGroupsOf, getDefinition, false);
                 foreach (var group in query.WithinGroupsOf.Groups) plan.WithinColumns.Add(GroupColumn(scope, group));
             }

@@ -156,8 +156,8 @@ Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Pass
 | `SelectAsync(ConnectorSelectQuery)` (列・結合・Where・並び・Limit / Offset) | `GET {db}/{t}?$select=...&$filter=...&$orderby=...&$top=N&$skip=M`。行は `Columns` の順の値の配列で返す。`$select` は結果の列と結合の元の列 (`ROWID` も列として来れば書く) |
 | `IncludeTotalCount` | `GET {db}/{t}/$count?$filter=...` (`text/plain` の数字)。条件に合う行を全部読んだとき (要求を分けた・メモリで並べた・Limit なし) は読んだ行を数える |
 | `AggregateAsync(ConnectorAggregateQuery)` (軸・集計値・Having・並び・Limit・WithinGroupsOf) | `GET {db}/{t}?$apply=[filter(...)/]groupby((列,...),aggregate(...))` (下記「集計」) |
-| `InsertAsync(ConnectorInsertCommand)` | `POST {db}/{t}` (`Prefer: return=representation`)。`IdColumnNames` はキーの列 1 つ (違えば例外・複合キーの表は書けない)。キーは応答の本文から読む。本文が無い (204)・本文にキーが無い (`ROWID` は既定の応答に入らない) ときは `Location` (無ければ `OData-EntityId`) の URL を `$select=<キー>` で GET して読む。読めなければ `WriteResultUnknown` (POST は再送しない) |
-| `UpdateAsync(ConnectorUpdateCommand)` (Key・Values・ExpectedVersion・Where) | `PATCH {db}/{t}(<キー>)` + `If-Match: *` (無いキーへの PATCH で FileMaker が行を作らないように。無ければ 404 / `-1023` → false)。それでも 201 が返ったら「行が作られた」と分かるエラー。`Key` はキーの列 1 つ (違えば例外) |
+| `InsertAsync(ConnectorInsertCommand)` | `POST {db}/{t}` (`Prefer: return=representation`)。`KeyColumnNames` はキーの列 1 つ (違えば例外・複合キーの表は書けない)。キーは応答の本文から読む。本文が無い (204)・本文にキーが無い (`ROWID` は既定の応答に入らない) ときは `Location` (無ければ `OData-EntityId`) の URL を `$select=<キー>` で GET して読む。読めなければ `WriteResultUnknown` (POST は再送しない) |
+| `UpdateAsync(ConnectorUpdateCommand)` (Key・Values・ExpectedVersion・Where) | `PATCH {db}/{t}(<キー>)` + `If-Match: *` (無いキーへの PATCH で FileMaker が行を作らないように。無ければ 404 / `-1023` → `IsUpdated` = false)。それでも 201 が返ったら「行が作られた」と分かるエラー。`Key` はキーの列 1 つ (違えば例外) |
 | `DeleteAsync(ConnectorDeleteCommand)` (Key) | `DELETE {db}/{t}(<キー>)` (`If-Match` は付けない。無い行は何もしない) |
 
 一括の追加の口は無い (本体が 1 行ずつ `InsertAsync` を呼ぶ)。保存が途中で失敗したとき、FileMaker に書き込み済みの行は本体が `ModuleSubmitResult.UnrevertedRecords` に載せる (利用者向けの文言はホスト。Example の `ExceptionHandlerUtils`)。
@@ -288,7 +288,7 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 - 引数 (`Arguments` = 入力 / 入出力のパラメータ): 0 個なら本文なし、1 個なら `{"scriptParameterValue": その値}` (null は `""`)、2 個以上なら `{"scriptParameterValue": {"名前": 値, ...}}`。
   値は本体がフィールドの値のまま渡す (設定の DbType は見ない)。文字・数値 (末尾の 0 は落とす・bool は 1 / 0)・日付時刻は KeyText の文字
 - 結果: 200 のときだけ成功。`scriptResult.code` (数値でも数字の文字でも読む) と `resultParameter`。HTTP の結果とスクリプトの結果を分ける。code ≠ 0 は `FileMakerException` (InvalidRequest・ErrorCode = code・メッセージに resultParameter)。
-  `ReturnValue` と `OutputNames` (出力 / 入出力のパラメータ) の全部に resultParameter を入れる。方向が戻り値のパラメータと「実行の結果」に `ReturnValue` を当てるのは本体 (実行の結果は Reader のときだけ捨てる。戻り値のパラメータは Reader でも入る)
+  `ReturnValue` と `OutputValues` (`OutputNames` = 出力 / 入出力のパラメータと同じ数・同じ順) の全部に resultParameter を入れる。方向が戻り値のパラメータと「実行の結果」に `ReturnValue` を当てるのは本体 (実行の結果は Reader のときだけ捨てる。戻り値のパラメータは Reader でも入る)
 - 送り直さない (書き込みと同じ)。送ったあとの通信失敗・5xx・想定外の応答は `WriteResultUnknown`。SQL 文 (`CommandType = Sql`) は本体が断る (コネクターに届かない。あるモジュールの書き込みは書く前に断る)
 - 本体の口: `ExecuteSqlFieldDataIO` がコネクターのデータソースでは `IDbAccessor.ExecuteSqlCommandAsync` を呼ばずにコネクターへ流す。表を持たないモジュールの Standalone は保存に追加・更新・削除が無いときに走る (`ModuleDataIO` の保存)。
   行の保存と一緒に動かす設定で、行を書いた後にスクリプトが失敗したら、書いた行は本体が `UnrevertedRecords` に載せる。スクリプトが FileMaker に書いたものは本体は知らない

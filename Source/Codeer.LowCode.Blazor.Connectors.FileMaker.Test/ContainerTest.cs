@@ -48,15 +48,15 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
         //コネクターの更新 (書けた行の数: 1 か 0)
         async Task<int> UpdateColumnsAsync(string code, params ConnectorColumnValue[] values)
-            => await _h.Connector.UpdateAsync(new ConnectorUpdateCommand { Table = "Products", Values = values.ToList(), Key = new() { ColumnValue("ProductCode", code) } }) ? 1 : 0;
+            => (await _h.Connector.UpdateAsync(new ConnectorUpdateCommand { TableName = "Products", Values = values.ToList(), Key = new() { ColumnValue("ProductCode", code) } })).IsUpdated ? 1 : 0;
 
         Task<int> UpdateAsync(object? value, string code = "P-100") => UpdateColumnsAsync(code, ColumnValue(Column, value));
 
-        Task<object[]> InsertAsync(string code, string name, object? container)
+        Task<ConnectorInsertResult> InsertAsync(string code, string name, object? container)
             => _h.Connector.InsertAsync(new ConnectorInsertCommand
             {
-                Table = "Products",
-                IdColumnNames = new() { "ProductCode" },
+                TableName = "Products",
+                KeyColumnNames = new() { "ProductCode" },
                 Values = new() { ColumnValue("ProductCode", code), ColumnValue("ProductName", name), ColumnValue(Column, container) },
             });
 
@@ -235,8 +235,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             {
                 Source = new ConnectorRowSource
                 {
-                    Table = "Products",
-                    Joins = new() { new ConnectorJoin { JoinId = 0, Table = "Products", FromColumn = new() { Name = Column }, ToColumnName = Column } },
+                    TableName = "Products",
+                    Joins = new() { new ConnectorJoin { JoinId = 0, TableName = "Products", FromColumn = new() { Name = Column }, ToColumnName = Column } },
                 },
                 Columns = new() { new ConnectorColumnRef { Name = "ProductCode" } },
             };

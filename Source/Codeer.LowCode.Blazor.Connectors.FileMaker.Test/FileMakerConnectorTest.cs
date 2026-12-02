@@ -899,10 +899,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             => new() { Column = new() { Name = column }, Comparison = ConnectorComparison.Equal, Value = value };
 
         static ConnectorSelectQuery Select(string table, ConnectorCondition? where, params string[] columns)
-            => new() { Source = new ConnectorRowSource { Table = table, Where = where }, Columns = columns.Select(e => new ConnectorColumnRef { Name = e }).ToList() };
+            => new() { Source = new ConnectorRowSource { TableName = table, Where = where }, Columns = columns.Select(e => new ConnectorColumnRef { Name = e }).ToList() };
 
         static ConnectorInsertCommand Insert(string table, string idColumn, params (string Column, object? Value)[] values)
-            => new() { Table = table, IdColumnNames = new() { idColumn }, Values = values.Select(e => new ConnectorColumnValue { ColumnName = e.Column, Value = e.Value }).ToList() };
+            => new() { TableName = table, KeyColumnNames = new() { idColumn }, Values = values.Select(e => new ConnectorColumnValue { ColumnName = e.Column, Value = e.Value }).ToList() };
 
         [Test]
         public async Task 件数はcountのパスで読み楽観ロック前の確認も同じ()
@@ -969,7 +969,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var id = await _h.Connector.InsertAsync(Insert("Log", "ROWID", ("Message", "hi")));
 
             //Id の列の値 (列の型のまま。文字にするのは本体)
-            Assert.That(id, Is.EqualTo(new object[] { 7m }));
+            Assert.That(id.KeyValues, Is.EqualTo(new object[] { 7m }));
             var reads = _h.Fake.ReadRequests;
             Assert.That(reads.Single().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Log(ROWID=7)?$select=ROWID"));
             Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
@@ -1038,7 +1038,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var update = new ConnectorUpdateCommand
             {
-                Table = "Customer",
+                TableName = "Customer",
                 Values = new() { new ConnectorColumnValue { ColumnName = "CreditLimit", Value = 1e300 } },
                 Key = new() { new ConnectorColumnValue { ColumnName = "CustomerID", Value = "C1" } },
             };
@@ -1051,14 +1051,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         static ConnectorColumnValue ColumnValue(string column, object? value) => new() { ColumnName = column, Value = value };
 
         static ConnectorUpdateCommand Update(string table, string keyColumn, object? key, params (string Column, object? Value)[] values)
-            => new() { Table = table, Key = new() { ColumnValue(keyColumn, key) }, Values = values.Select(e => ColumnValue(e.Column, e.Value)).ToList() };
+            => new() { TableName = table, Key = new() { ColumnValue(keyColumn, key) }, Values = values.Select(e => ColumnValue(e.Column, e.Value)).ToList() };
 
         [Test]
         public async Task 値の無い追加は空の本文でPOSTする()
         {
             var id = await _h.Connector.InsertAsync(Insert("Customer", "CustomerID"));
 
-            Assert.That(id, Has.Length.EqualTo(1));
+            Assert.That(id.KeyValues, Has.Length.EqualTo(1));
             Assert.That(_h.Fake.WriteRequests.Single().Body, Is.EqualTo("{}"));
         }
 
@@ -1068,7 +1068,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(async () => await _h.Connector.InsertAsync(Insert("OrderLine", "OrderID", ("Product", "x"))),
                 Throws.InstanceOf<FileMakerException>().With.Message.Contains("composite key"));
             var twoIds = Insert("Customer", "CustomerID", ("Name", "x"));
-            twoIds.IdColumnNames.Add("Name");
+            twoIds.KeyColumnNames.Add("Name");
             Assert.That(async () => await _h.Connector.InsertAsync(twoIds), Throws.InstanceOf<FileMakerException>().With.Message.Contains("composite key"));
             Assert.That(async () => await _h.Connector.InsertAsync(Insert("Customer", "Name", ("Name", "x"))),
                 Throws.InstanceOf<FileMakerException>().With.Message.Contains("only be written by its key"));
@@ -1084,9 +1084,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 Throws.InstanceOf<FileMakerException>().With.Message.Contains("missing or invalid"));
             Assert.That(async () => await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "", ("CreditLimit", 1m))),
                 Throws.InstanceOf<FileMakerException>().With.Message.Contains("missing or invalid"));
-            Assert.That(async () => await _h.Connector.DeleteAsync(new ConnectorDeleteCommand { Table = "Customer", Key = new() { ColumnValue("Name", "A") } }),
+            Assert.That(async () => await _h.Connector.DeleteAsync(new ConnectorDeleteCommand { TableName = "Customer", Key = new() { ColumnValue("Name", "A") } }),
                 Throws.InstanceOf<FileMakerException>().With.Message.Contains("only be written by its key"));
-            Assert.That(async () => await _h.Connector.DeleteAsync(new ConnectorDeleteCommand { Table = "OrderLine", Key = new() { ColumnValue("OrderID", 1), ColumnValue("LineNo", 1) } }),
+            Assert.That(async () => await _h.Connector.DeleteAsync(new ConnectorDeleteCommand { TableName = "OrderLine", Key = new() { ColumnValue("OrderID", 1), ColumnValue("LineNo", 1) } }),
                 Throws.InstanceOf<FileMakerException>().With.Message.Contains("composite key"));
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
         }
@@ -1098,7 +1098,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
             update.ExpectedVersion = ColumnValue("LastModified", null);
 
-            Assert.That(await _h.Connector.UpdateAsync(update), Is.True);
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.True);
 
             var data = _h.Fake.DataRequests;
             Assert.That(data.Select(e => e.Method), Is.EqualTo(new[] { HttpMethod.Get, HttpMethod.Patch }));
@@ -1114,7 +1114,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             update.ExpectedVersion = ColumnValue("ROWMODID", 3m);
             update.Where = new ConnectorIsNullCondition { Column = new() { Name = "Deleted" } };
 
-            Assert.That(await _h.Connector.UpdateAsync(update), Is.False);
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.False);
 
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
             Assert.That(_h.Fake.ReadRequests.Single(e => e.IsCount).Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (ROWMODID eq 3) and (Deleted eq null)"));
@@ -1124,11 +1124,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 送る列の無い更新は書かずに行があるかを返す()
         {
             _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
-            Assert.That(await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "C5")), Is.True);
+            Assert.That((await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "C5"))).IsUpdated, Is.True);
             Assert.That(_h.Fake.ReadRequests.Single(e => e.IsCount).Query("$filter"), Is.EqualTo("CustomerID eq 'C5'"));
 
             _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
-            Assert.That(await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "C9")), Is.False);
+            Assert.That((await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "C9"))).IsUpdated, Is.False);
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
         }
 
