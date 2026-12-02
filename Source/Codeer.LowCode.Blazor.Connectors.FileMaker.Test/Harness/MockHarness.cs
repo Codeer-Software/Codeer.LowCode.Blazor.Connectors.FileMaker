@@ -1,5 +1,6 @@
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DbAccess;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -31,8 +32,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
         internal FileMakerConnection Connection { get; private set; } = null!;
         /// <summary>読み出しのやり直しで待とうとした時間 (実際には待たない)。</summary>
         public List<TimeSpan> Delays { get; } = new();
-        public RecordingDbAccessor Inner { get; } = new();
-        public FileMakerDbAccessor Accessor { get; private set; } = null!;
+        public FileMakerConnector Connector { get; private set; } = null!;
+        public DbAccessor Accessor { get; private set; } = null!;
         public DesignData Design { get; private set; } = null!;
         public ModuleDataIO IO { get; private set; } = null!;
 
@@ -70,7 +71,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
             };
             edit?.Invoke(settings);
             h.Connection = h.CreateConnection(settings);
-            h.Accessor = new FileMakerDbAccessor(h.Inner, new[] { h.Connection });
+            h.Connector = new FileMakerConnector(h.Connection);
+            h.Accessor = new DbAccessor(TestConnections.DataSources) { Connectors = new[] { h.Connector } };
             h.Design = CreateDesign();
             editDesign?.Invoke(h.Design);
             AdjustDesign(h.Design);

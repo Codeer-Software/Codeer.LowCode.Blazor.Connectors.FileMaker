@@ -1,3 +1,10 @@
+using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DesignLogic;
+using Codeer.LowCode.Blazor.Repository;
+using Codeer.LowCode.Blazor.Repository.Data;
+using Codeer.LowCode.Blazor.Repository.Design;
+using Codeer.LowCode.Blazor.Repository.Match;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -7,9 +14,81 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
     /// オブジェクトフィールドの列の値 (JSON の文字) の読み解き。
     /// 読むと <see cref="UnknownValue"/> (一覧・詳細では中身もファイルがあるかも読まない)。
     /// 書く値は {"Name","ContentType","Base64"} = 差し替え、{"Deleted":true} = 消す、それ以外 (読んだ値のまま・{"HasFile":...} など) = 送らない。
+    /// ホストのダウンロードの口は <see cref="GetContainerAsync"/> を呼ぶ。
     /// </summary>
-    static class FileMakerContainers
+    public static class FileMakerContainers
     {
+        /// <summary>オブジェクトフィールドのフィールド (クライアント用パッケージの FileMakerContainerFieldDesign) の型の名前。このパッケージはクライアント用パッケージを参照しないので名前で見る。</summary>
+        internal const string ContainerFieldDesignTypeFullName = "Codeer.LowCode.Blazor.Connectors.FileMaker.FileMakerContainerFieldDesign";
+
+        /// <summary>
+        /// オブジェクトフィールドのフィールドのファイルを、現在の利用者の権限で読む (ホストのダウンロードの Controller から呼ぶ)。
+        /// 手順: モジュールが FileMaker のデータソース (db のコネクターが <see cref="FileMakerConnector"/>) で、フィールドがオブジェクトフィールドのフィールド (オブジェクトフィールドの列) で、Id のフィールドがキーの列であることを確かめる →
+        /// io の通常の読み出し (モジュール・行・フィールドの権限が効く) でそのレコードのそのフィールドを読む (読めないフィールドは本体がデータから外す) →
+        /// 本体が読んだ行のキーの値で FileMaker から中身を読む ({表}(キー)/{フィールド}/$value。クライアントの文字を URL に入れない) → 空でなければ名前と中身を返す。
+        /// どれかが満たせなければ null (理由は区別しない。失敗でも例外を投げない)。
+        /// </summary>
+        /// <param name="db">io に渡したアクセサ (FileMakerConnector をコネクターに持つ IDbAccessor)。</param>
+        /// <param name="io">現在の利用者の ModuleDataIO。</param>
+        /// <param name="designData">io と同じデザイン。</param>
+        public static async Task<FileMakerContainerFile?> GetContainerAsync(IDbAccessor db, ModuleDataIO io, DesignData designData, string? moduleName, string? id, string? fieldName)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(moduleName) || string.IsNullOrEmpty(fieldName) || string.IsNullOrEmpty(id)) return null;
+
+                var module = designData.Modules.Find(moduleName);
+                if (module == null || string.IsNullOrEmpty(module.DataSourceName)) return null;
+                if (db.GetConnector(module.DataSourceName) is not FileMakerConnector connector) return null;
+                var field = module.Fields.FirstOrDefault(e => e.Name == fieldName);
+                if (field?.TypeFullName != ContainerFieldDesignTypeFullName) return null;
+                var dbColumn = field.GetDbColumn("Value");
+                if (string.IsNullOrEmpty(dbColumn)) return null;
+                var definition = await connector.GetDefinitionAsync(module.DbTable);
+                if (definition.FindColumn(dbColumn)?.Kind != FileMakerColumnKind.Container || definition.KeyColumns.Count != 1) return null;
+                var idField = module.Fields.OfType<IdFieldDesign>().FirstOrDefault();
+                if (idField == null || idField.DbColumn != definition.KeyColumns[0]) return null;
+
+                var condition = new SearchCondition(moduleName)
+                {
+                    Condition = MultiMatchCondition.And(new FieldValueMatchCondition
+                    {
+                        SearchTargetVariable = idField.Name + ".Value",
+                        Comparison = MatchComparison.Equal,
+                        Value = MultiTypeValue.Create(id),
+                    }),
+                };
+                condition.SelectFields.Add(idField.Name);
+                condition.SelectFields.Add(fieldName);
+                var rows = (await io.GetListAsync(condition, 0)).Items;
+                if (rows.Count != 1 || !rows[0].Fields.TryGetValue(fieldName, out var data) || data is not ValueFieldDataBase<string>) return null;
+                //キーは本体が読んだ行の値 (クライアントの文字は使わない)。書き込みと同じキーの書式にする (文字は '...' で ' を重ねる・ROWID の書き方も同じ)
+                var keyText = rows[0].Fields.TryGetValue(idField.Name, out var idData) ? (idData as IdFieldData)?.Value : null;
+                if (string.IsNullOrEmpty(keyText)) return null;
+                var key = definition.KeyLiteral(keyText);
+                if (key == null) return null;
+
+                var content = await connector.Connection.ReadContainerAsync(module.DbTable, key, dbColumn);
+                if (content == null) return null;
+                return new FileMakerContainerFile(content.FileName ?? dbColumn + Extension(content.ContentType), content.Content);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        //ファイル名が分からないときの拡張子 (応答の種類から。OData のガイドが挙げる画像と PDF だけ)
+        static string Extension(string? contentType) => contentType?.ToLowerInvariant() switch
+        {
+            "image/png" => ".png",
+            "image/jpeg" => ".jpg",
+            "image/gif" => ".gif",
+            "image/tiff" => ".tif",
+            "application/pdf" => ".pdf",
+            _ => string.Empty,
+        };
+
         /// <summary>読んだ値 (ファイルがあるかは分からない)。</summary>
         internal const string UnknownValue = "{}";
 

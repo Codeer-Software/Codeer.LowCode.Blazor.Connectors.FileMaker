@@ -104,7 +104,6 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //読み直しても同じ
             var read = (await DetailAsync("Order", "1026"))!;
             Assert.That(Field<LinkFieldData>(read, "Customer")!.DisplayText, Is.EqualTo("ガンマ工業株式会社"));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
         }
 
         [Test]
@@ -565,12 +564,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 一括追加の途中で失敗したら作れた件数とキーがエラーに入り作れた行は残る()
+        public async Task 一括追加の途中で失敗したら作れたレコードが結果に載り作れた行は残る()
         {
-            //2 行目のキーが重なる (列は揃っているので 1 つの insert 文になる)
+            //2 行目のキーが重なる
             var result = await BulkAddCustomersAsync("C-201", "C-001", "C-202");
 
-            Assert.That(result.ExceptionMessage, Does.Contain("1 of 3").And.Contain("C-201"));
+            //作成済みのレコードは本体が結果に載せる (利用者向けの文言はホストが作る)
+            Assert.That(result.UnrevertedRecords.Select(e => (e.ModuleName, e.Id, e.Kind)), Is.EqualTo(new[] { ("Customer", "C-201", ChangedRecordKind.Add) }));
             Assert.That(FindFileMakerException(result.Exception)?.ErrorCode, Is.EqualTo("504"));
             //FileMaker への書き込みはロールバックで戻らない・失敗のあとは送らない
             Assert.That(_h.Rows("Customers").Skip(20).Select(e => e["CustomerID"]), Is.EqualTo(new[] { "C-201" }));
@@ -579,9 +579,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 列の揃わない行の一括追加は文が分かれ失敗より前の行は残る()
+        public async Task 列の揃わない行の一括追加も失敗より前の行は残る()
         {
-            //2 行目だけ必須の CustomerID が無い (本体は列の組み合わせごとに insert 文を分ける)
+            //2 行目だけ必須の CustomerID が無い
             var result = await BulkAddOrdersAsync("C-001", null, "C-003");
 
             Assert.That(FindFileMakerException(result.Exception)?.ErrorCode, Is.EqualTo("509"), result.ExceptionMessage);

@@ -2,6 +2,7 @@ using Codeer.LowCode.Blazor.Aggregation;
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DataIO.Db;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
@@ -13,8 +14,11 @@ using System.Text.Json.Nodes;
 
 namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 {
-    /// <summary>本体の ModuleDataIO を通して (本体が実際に組む SQL を読み替えて)、FileMaker への要求と戻りを確かめる。</summary>
-    public class FileMakerDbAccessorTest
+    /// <summary>
+    /// 本体の ModuleDataIO を通して (本体が実際に組む問い合わせの部品を FileMakerConnector に渡して)、FileMaker への要求と戻りを確かめる。
+    /// 本体を通さない形 (キーの読み直し・件数・値の解釈) はコネクターを直接呼ぶ。
+    /// </summary>
+    public class FileMakerConnectorTest
     {
         FileMakerHarness _h = null!;
 
@@ -99,8 +103,6 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(second.TryGetValue("CreditLimit", out var creditLimit) ? ((NumberFieldData)creditLimit).Value : null, Is.Null);
             Assert.That(second.TryGetValue("Region", out var region) ? ((LinkFieldData)region).Value : null, Is.Null.Or.Empty);
 
-            //FileMaker のデータソースは包んだ IDbAccessor に渡らない
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
         }
 
         [Test]
@@ -162,7 +164,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             }
 
             Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Equal, "A")), Is.EqualTo("Name eq 'A'"));
-            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.NotEqual, "A")), Is.EqualTo("Name ne 'A'"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.NotEqual, "A")), Is.EqualTo("(Name ne null) and (Name ne 'A')"));
             Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.LessThan, 1m)), Is.EqualTo("CreditLimit lt 1"));
             Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.LessThanOrEqual, 1m)), Is.EqualTo("CreditLimit le 1"));
             Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.GreaterThan, 1m)), Is.EqualTo("CreditLimit gt 1"));
@@ -174,7 +176,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(await FilterOf(Value("Region.Value", MatchComparison.In, new List<string> { "R1", "R2" })),
                 Is.EqualTo("(RegionCode eq 'R1') or (RegionCode eq 'R2')"));
             Assert.That(await FilterOf(Value("Region.Value", MatchComparison.NotIn, new List<string> { "R1", "R2" })),
-                Is.EqualTo("not ((RegionCode eq 'R1') or (RegionCode eq 'R2'))"));
+                Is.EqualTo("(RegionCode ne null) and (not ((RegionCode eq 'R1') or (RegionCode eq 'R2')))"));
             Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Like, "O'Ne_il")), Is.EqualTo("contains(Name,'O''Ne_il')"));
 
             var or = new MultiMatchCondition { IsOrMatch = true };
@@ -182,7 +184,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             or.Children.Add(Value("Name.Value", MatchComparison.Equal, "B"));
             var not = new MultiMatchCondition { IsNot = true };
             not.Children.Add(Value("CreditLimit.Value", MatchComparison.Equal, 0m));
-            Assert.That(await FilterOf(MultiMatchCondition.And(or, not)), Is.EqualTo("((Name eq 'A') or (Name eq 'B')) and (not (CreditLimit eq 0))"));
+            Assert.That(await FilterOf(MultiMatchCondition.And(or, not)), Is.EqualTo("((Name eq 'A') or (Name eq 'B')) and ((CreditLimit ne null) and (CreditLimit ne 0))"));
         }
 
         [Test]
@@ -290,7 +292,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             var customerReads = _h.Fake.ReadRequests.Where(e => e.Table == "Customer" && e.Query("$filter") != null).ToList();
             Assert.That(customerReads, Has.Count.EqualTo(3));
-            Assert.That(customerReads.Select(e => e.Query("$filter")!.Split(" or ").Length), Is.All.LessThanOrEqualTo(ODataTranslator.JoinBatchSize));
+            Assert.That(customerReads.Select(e => e.Query("$filter")!.Split(" or ").Length), Is.All.LessThanOrEqualTo(OData.JoinBatchSize));
             Assert.That(customerReads.Sum(e => e.Query("$filter")!.Split(" or ").Length), Is.EqualTo(120));
             //分けて読むときは並び・ページを FileMaker に頼まない
             Assert.That(customerReads.Select(e => e.Query("$orderby") ?? e.Query("$top")), Is.All.Null);
@@ -389,7 +391,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 論理削除の一覧は削除済みを除く()
         {
             await _h.IO.GetListAsync(new SearchCondition("CustomerSoft"), 0);
-            Assert.That(_h.ListRequests("Customer").Single().Query("$filter"), Is.EqualTo("(Deleted ne 1) or (Deleted eq null)"));
+            Assert.That(_h.ListRequests("Customer").Single().Query("$filter"), Is.EqualTo("((Deleted ne null) and (Deleted ne 1)) or (Deleted eq null)"));
         }
 
         [Test]
@@ -405,7 +407,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(results.Single().ExceptionMessage, Is.Empty);
             var data = _h.Fake.DataRequests;
             Assert.That(data.Select(e => e.Method), Is.EqualTo(new[] { HttpMethod.Get, HttpMethod.Patch }));
-            Assert.That(data[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and ((Deleted ne 1) or (Deleted eq null))"));
+            Assert.That(data[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (((Deleted ne null) and (Deleted ne 1)) or (Deleted eq null))"));
             Assert.That(data[0].IsCount, Is.True);
             Assert.That(data[1].Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer('C5')"));
             Assert.That(data[1].Body, Is.EqualTo("""{"Deleted":1}"""));
@@ -468,7 +470,6 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //壁時計の値に Z を付ける (UTC に変換しない)
             Assert.That(body["LastModified"]!.GetValue<string>(), Is.EqualTo("2026-03-04T05:06:07Z"));
             Assert.That(body["RegionCode"]!.GetValue<string>(), Is.EqualTo("R1"));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
         }
 
         [Test]
@@ -514,7 +515,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 一括追加は1件ずつPOSTし途中で失敗したら作成済みの件数とキーを返す()
+        public async Task 一括追加は1件ずつPOSTし途中で失敗したら書き込み済みのレコードが結果に載る()
         {
             var threshold = ModuleDataIO.BulkAddThreshold;
             ModuleDataIO.BulkAddThreshold = 1;
@@ -531,9 +532,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
                 var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Add = adds, NoTemporaryIdResolution = true } });
 
-                var message = results.Single().ExceptionMessage;
-                Assert.That(message, Does.Contain("1 of 3 records had been created (keys: K1)"));
-                Assert.That(message, Does.Contain("Validation failed."));
+                Assert.That(results.Single().ExceptionMessage, Does.Contain("Validation failed."));
+                //FileMaker への書き込みは取り消されない。作成済みの 1 件は本体が結果に載せる (利用者向けの文言はホストが作る)
+                Assert.That(results.Single().UnrevertedRecords.Select(e => (e.ModuleName, e.Kind)), Is.EqualTo(new[] { ("Customer", ChangedRecordKind.Add) }));
                 //失敗したところで止める
                 Assert.That(_h.Fake.WriteRequests.Select(e => e.Json!["Name"]!.GetValue<string>()), Is.EqualTo(new[] { "A", "B" }));
             }
@@ -589,7 +590,6 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(patch.Body, Is.EqualTo("""{"Name":null,"CreditLimit":0}"""));
             //無いキーへの PATCH で行が作られないように
             Assert.That(patch.Header("If-Match"), Is.EqualTo("*"));
-            Assert.That(_h.Inner.DataSourceCalls, Is.Empty);
         }
 
         [Test]
@@ -699,38 +699,21 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         // ---------------------------------------------------------------- 振り分け
 
         [Test]
-        public async Task FileMaker以外のデータソースは包んだIDbAccessorに渡る()
+        public void FileMakerのデータソースはコネクターを返しDBの種別と接続文字列を返さない()
         {
-            var a = _h.Accessor;
-            Assert.That(a.GetDataSource("Main")!.DataSourceType, Is.EqualTo(DataSourceType.SQLite));
-            Assert.That((await a.QueryAsync("Main", "select 1", new()))[0]["inner"], Is.EqualTo("row"));
-            Assert.That(await a.ExecuteAsync("Main", "update x set a=1", new()), Is.EqualTo(7));
-            Assert.That(await a.InsertAsync("Main", "insert into x(a) values(1)", new()), Is.EqualTo("inner-id"));
-            Assert.Throws<NotSupportedException>(() => a.GetConnection("Main"));
-            Assert.That(a.GetTransaction("Main"), Is.Null);
-            Assert.That(a.ConvertFieldValueToDbValue("Main", "X", 1), Is.EqualTo("inner-converted"));
-            Assert.That(a.ConvertDbValueToFieldValue("Main", 1, typeof(int)), Is.EqualTo("inner-converted"));
-            Assert.That((await a.ExecuteSqlCommandAsync("Main", new DbSqlCommand { CommandText = "x" })).ReturnValue, Is.EqualTo(1));
-            Assert.That((await a.GetCustomTableDefinitionsAsync("Main"))!.Single().Name, Is.EqualTo("inner_table"));
-            Assert.That((await a.GetCustomTableDefinitionsAsync("Main", "t"))!.Name, Is.EqualTo("t"));
-            Assert.That(_h.Fake.Requests, Is.Empty);
-        }
-
-        [Test]
-        public void GetDataSourceはPostgreSQLで接続文字列を返さない()
-        {
-            var dataSource = _h.Accessor.GetDataSource("FM")!;
-            Assert.That(dataSource.Name, Is.EqualTo("FM"));
-            Assert.That(dataSource.DataSourceType, Is.EqualTo(DataSourceType.PostgreSQL));
-            Assert.That(dataSource.ConnectionString, Is.Empty);
+            Assert.That(_h.Accessor.GetConnector("FM"), Is.SameAs(_h.Connector));
+            Assert.That(_h.Connector.DataSourceName, Is.EqualTo("FM"));
+            Assert.That(_h.Accessor.GetConnector("Main"), Is.Null);
+            //SQL のデータソースではない (設定に同じ名前のデータソースがあっても返さない)
+            Assert.That(_h.Accessor.GetDataSource("FM"), Is.Null);
         }
 
         [Test]
         public async Task 表の定義はmetadataを1回だけ読む()
         {
-            var tables = (await _h.Accessor.GetCustomTableDefinitionsAsync("FM"))!;
+            var tables = (await _h.Connector.GetTableDefinitionsAsync())!;
             Assert.That(tables.Select(e => e.Name), Is.EqualTo(new[] { "Customer", "Region", "Country", "Log", "OrderLine" }));
-            var customer = (await _h.Accessor.GetCustomTableDefinitionsAsync("FM", "Customer"))!;
+            var customer = (await _h.Connector.GetTableDefinitionAsync("Customer"))!;
             Assert.That(customer.Columns.Select(e => e.Name), Does.Contain("顧客 名").And.Contain("Photo"));
             Assert.That(customer.Columns.All(e => e.IsNullable), Is.True);
             Assert.That(_h.Fake.Requests.Count(e => e.IsMetadata), Is.EqualTo(1));
@@ -739,11 +722,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public void SQLの直接実行とGetConnectionは例外()
         {
-            //SQL 文は実行しない (ストアドプロシージャ = スクリプトの実行だけ。FileMakerScriptTest)
-            Assert.That(async () => await _h.Accessor.ExecuteSqlCommandAsync("FM", new DbSqlCommand { CommandText = "select 1" }),
-                Throws.InstanceOf<FileMakerException>().With.Message.Contains("StoredProcedure"));
-            Assert.Throws<FileMakerException>(() => _h.Accessor.GetConnection("FM"));
-            Assert.That(async () => await _h.Accessor.ExecuteAsync("FM", "truncate table \"Customer\"", new()), Throws.InstanceOf<FileMakerException>());
+            //コネクターのデータソースへの SQL・コマンドは DbAccessor が断る (ストアドプロシージャは本体が ExecuteSqlField から CallProcedureAsync へ流す。MockScriptTest)
+            Assert.That(async () => await _h.Accessor.ExecuteSqlCommandAsync("FM", new DbSqlCommand { CommandText = "select 1" }), Throws.InstanceOf<LowCodeException>());
+            Assert.That(() => _h.Accessor.GetConnection("FM"), Throws.InstanceOf<LowCodeException>());
+            Assert.That(async () => await _h.Accessor.ExecuteAsync("FM", "truncate table \"Customer\"", new()), Throws.InstanceOf<LowCodeException>());
+            Assert.That(async () => await _h.Accessor.QueryAsync("FM", "select * from \"Customer\"", new()), Throws.InstanceOf<LowCodeException>());
+            Assert.That(async () => await _h.Accessor.InsertAsync("FM", "insert into \"Customer\"(\"Name\") values(@p0)", new()), Throws.InstanceOf<LowCodeException>());
+            Assert.That(_h.Fake.Requests, Is.Empty);
         }
 
         [Test]
@@ -755,10 +740,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             {
                 await FileMakerMetadataFile.UpdateAsync(_h.Connection, directory);
                 _h.Fake.Requests.Clear();
-                var accessor = new FileMakerDbAccessor(_h.Inner, new[] { _h.Connection }, FileMakerMetadataFile.FromProject(directory));
-                var customer = (await accessor.GetCustomTableDefinitionsAsync("FM", "Customer"))!;
+                var connector = new FileMakerConnector(_h.Connection, FileMakerMetadataFile.FromProject(directory));
+                var customer = (await connector.GetTableDefinitionAsync("Customer"))!;
                 Assert.That(customer.Columns.Select(e => e.Name), Does.Contain("CreditLimit"));
-                Assert.That(async () => await accessor.GetCustomTableDefinitionsAsync("FM", "Nothing"), Throws.InstanceOf<FileMakerException>().With.Message.Contains("Update the FileMaker metadata"));
+                Assert.That(async () => await connector.GetTableDefinitionAsync("Nothing"), Throws.InstanceOf<FileMakerException>().With.Message.Contains("Update the FileMaker metadata"));
                 Assert.That(_h.Fake.Requests, Is.Empty);
             }
             finally
@@ -772,7 +757,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         static object? ReadValue(FileMakerColumnKind kind, string json)
         {
             using var document = System.Text.Json.JsonDocument.Parse(json);
-            return FileMakerDbAccessor.ConvertResult("T", new FileMakerColumnDefinition { Name = "F", Kind = kind }, document.RootElement);
+            return FileMakerConnector.ConvertResult("T", new FileMakerColumnDefinition { Name = "F", Kind = kind }, document.RootElement);
         }
 
         [Test]
@@ -884,7 +869,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => FakeFileMaker.Status(HttpStatusCode.Created, """{"CountryID":"abc","CountryName":"X"}"""));
 
-            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Accessor.InsertAsync("FM", "insert into \"Country\"(\"CountryName\") values(@p0) returning \"CountryID\"", new() { ["@p0"] = "X" }))!;
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Connector.InsertAsync(Insert("Country", "CountryID", ("CountryName", "X"))))!;
 
             Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
             Assert.That(e.InnerException, Is.InstanceOf<FileMakerException>());
@@ -893,25 +878,42 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         // ---------------------------------------------------------------- 調査の回答を反映したところ (Docs/05)
 
         [Test]
-        public async Task 主キーの無い表はselect_starでもROWIDをselectに書く()
+        public async Task 主キーの無い表はROWIDをselectに書いて読む()
         {
             _h.Fake.Rows["Log"] = new() { new JsonObject { ["ROWID"] = 5, ["Message"] = "hello" } };
-            var rows = await _h.Accessor.QueryAsync("FM", "select * from \"Log\" where \"ROWID\" = @p0", new() { ["@p0"] = new ParamAndRawDbTypeName { Value = 5m, RawDbTypeName = "numeric" } });
-            Assert.That(rows.Single()["ROWID"], Is.EqualTo(5m));
+            var result = await _h.Connector.SelectAsync(Select("Log", Equal("ROWID", 5m), "ROWID", "Message"));
+            //行は求めた列の順の値
+            Assert.That(result.Rows.Single(), Is.EqualTo(new object?[] { 5m, "hello" }));
+            Assert.That(result.TotalCount, Is.Null);
             Assert.That(_h.ListRequests("Log").Single().Query("$select"), Is.EqualTo("ROWID,Message"));
+            Assert.That(_h.ListRequests("Log").Single().Query("$filter"), Is.EqualTo("ROWID eq 5"));
 
-            //ROWID の列が無い表は $select を付けない
-            await _h.Accessor.QueryAsync("FM", "select * from \"Region\"", new());
-            Assert.That(_h.ListRequests("Region").Single().Query("$select"), Is.Null);
+            //求めた列だけを $select に書く (列の順は求めた順)
+            _h.Fake.Rows["Region"] = new() { new JsonObject { ["RegionCode"] = "R1", ["RegionName"] = "East", ["CountryID"] = "81" } };
+            var region = await _h.Connector.SelectAsync(Select("Region", null, "RegionName", "RegionCode"));
+            Assert.That(region.Rows.Single(), Is.EqualTo(new object?[] { "East", "R1" }));
+            Assert.That(_h.ListRequests("Region").Single().Query("$select"), Is.EqualTo("RegionName,RegionCode"));
         }
+
+        static ConnectorCompareCondition Equal(string column, object value)
+            => new() { Column = new() { Name = column }, Comparison = ConnectorComparison.Equal, Value = value };
+
+        static ConnectorSelectQuery Select(string table, ConnectorCondition? where, params string[] columns)
+            => new() { Source = new ConnectorRowSource { TableName = table, Where = where }, Columns = columns.Select(e => new ConnectorColumnRef { Name = e }).ToList() };
+
+        static ConnectorInsertCommand Insert(string table, string idColumn, params (string Column, object? Value)[] values)
+            => new() { TableName = table, KeyColumnNames = new() { idColumn }, Values = values.Select(e => new ConnectorColumnValue { ColumnName = e.Column, Value = e.Value }).ToList() };
 
         [Test]
         public async Task 件数はcountのパスで読み楽観ロック前の確認も同じ()
         {
             _h.Fake.Rows["Customer"] = Enumerable.Range(0, 3).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x")).ToList();
-            var rows = await _h.Accessor.QueryAsync("FM", "select count(*) from \"Customer\" where \"Name\" = @p0", new() { ["@p0"] = new ParamAndRawDbTypeName { Value = "x", RawDbTypeName = "varchar" } });
-            Assert.That(rows.Single()["count"], Is.EqualTo(3L));
-            var count = _h.Fake.ReadRequests.Single();
+            var query = Select("Customer", Equal("Name", "x"), "CustomerID");
+            query.Limit = 2;
+            query.IncludeTotalCount = true;
+            var result = await _h.Connector.SelectAsync(query);
+            Assert.That(result.TotalCount, Is.EqualTo(3));
+            var count = _h.Fake.ReadRequests.Single(e => e.IsCount);
             Assert.That(count.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer/$count"));
             Assert.That(count.Query("$filter"), Is.EqualTo("Name eq 'x'"));
             Assert.That(count.Header("Accept"), Does.Contain("text/plain"));
@@ -922,9 +924,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             _h.Fake.Override(e => e.Table == "Customer" && !e.IsCount, _ => FakeFileMaker.Status(HttpStatusCode.OK,
                 """{"@context":"x","value":[{"@id":"Customer('C1')","@editLink":"Customer('C1')","@etag":"W/1","CustomerID":"C1","Name":"A"}]}"""));
-            var rows = await _h.Accessor.QueryAsync("FM", "select * from \"Customer\"", new());
-            Assert.That(rows.Single().Keys.Where(e => e.StartsWith("@")), Is.Empty);
-            Assert.That(rows.Single()["Name"], Is.EqualTo("A"));
+            var result = await _h.Connector.SelectAsync(Select("Customer", null, "CustomerID", "Name", "RegionCode"));
+            //行は求めた列だけ (注釈は入らない・応答に無い列は空)
+            Assert.That(result.Rows.Single(), Is.EqualTo(new object?[] { "C1", "A", null }));
         }
 
         [Test]
@@ -964,9 +966,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             _h.Fake.Override(e => e.Method == HttpMethod.Post, r => Created(HttpStatusCode.Created, r.Body, FakeFileMaker.DatabaseUrl + "/Log(ROWID=7)"));
             _h.Fake.Override(e => e.Method == HttpMethod.Get && e.Resource == "Log(ROWID=7)", _ => FakeFileMaker.Status(HttpStatusCode.OK, """{"ROWID":7}"""));
 
-            var id = await _h.Accessor.InsertAsync("FM", "insert into \"Log\"(\"Message\") values(@p0) returning \"ROWID\"", new() { ["@p0"] = "hi" });
+            var id = await _h.Connector.InsertAsync(Insert("Log", "ROWID", ("Message", "hi")));
 
-            Assert.That(id, Is.EqualTo("7"));
+            //Id の列の値 (列の型のまま。文字にするのは本体)
+            Assert.That(id.KeyValues, Is.EqualTo(new object[] { 7m }));
             var reads = _h.Fake.ReadRequests;
             Assert.That(reads.Single().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Log(ROWID=7)?$select=ROWID"));
             Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
@@ -996,7 +999,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => Created(HttpStatusCode.NoContent, null, location));
 
-            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Accessor.InsertAsync("FM", "insert into \"Customer\"(\"Name\") values(@p0) returning \"CustomerID\"", new() { ["@p0"] = "X" }))!;
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Connector.InsertAsync(Insert("Customer", "CustomerID", ("Name", "X"))))!;
 
             Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
             Assert.That(e.Message, Does.Contain("created a record"));
@@ -1010,7 +1013,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             _h.Fake.Override(e => e.Method == HttpMethod.Post, _ => Created(HttpStatusCode.NoContent, null, FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)"));
             _h.Fake.Override(e => e.Method == HttpMethod.Get && !e.IsMetadata, _ => FakeFileMaker.Error(HttpStatusCode.NotFound, "-1023", "Record is missing"));
 
-            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Accessor.InsertAsync("FM", "insert into \"Customer\"(\"Name\") values(@p0) returning \"CustomerID\"", new() { ["@p0"] = "X" }))!;
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Connector.InsertAsync(Insert("Customer", "CustomerID", ("Name", "X"))))!;
 
             Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
             Assert.That(e.InnerException, Is.InstanceOf<FileMakerException>());
@@ -1033,9 +1036,109 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public void decimalに入らない値を書けばFileMakerException()
         {
-            Assert.That(async () => await _h.Accessor.ExecuteAsync("FM", "update \"Customer\" set \"CreditLimit\"=@p0 where \"CustomerID\"=@pid0", new() { ["@p0"] = 1e300, ["@pid0"] = "C1" }),
-                Throws.InstanceOf<FileMakerException>());
+            var update = new ConnectorUpdateCommand
+            {
+                TableName = "Customer",
+                Values = new() { new ConnectorColumnValue { ColumnName = "CreditLimit", Value = 1e300 } },
+                Key = new() { new ConnectorColumnValue { ColumnName = "CustomerID", Value = "C1" } },
+            };
+            Assert.That(async () => await _h.Connector.UpdateAsync(update), Throws.InstanceOf<FileMakerException>());
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+
+        // ---------------------------------------------------------------- 書き込みの部品をコネクターに直接渡す
+
+        static ConnectorColumnValue ColumnValue(string column, object? value) => new() { ColumnName = column, Value = value };
+
+        static ConnectorUpdateCommand Update(string table, string keyColumn, object? key, params (string Column, object? Value)[] values)
+            => new() { TableName = table, Key = new() { ColumnValue(keyColumn, key) }, Values = values.Select(e => ColumnValue(e.Column, e.Value)).ToList() };
+
+        [Test]
+        public async Task 値の無い追加は空の本文でPOSTする()
+        {
+            var id = await _h.Connector.InsertAsync(Insert("Customer", "CustomerID"));
+
+            Assert.That(id.KeyValues, Has.Length.EqualTo(1));
+            Assert.That(_h.Fake.WriteRequests.Single().Body, Is.EqualTo("{}"));
+        }
+
+        [Test]
+        public void 複合キーの表とキーでない列をIdにした追加は送らない()
+        {
+            Assert.That(async () => await _h.Connector.InsertAsync(Insert("OrderLine", "OrderID", ("Product", "x"))),
+                Throws.InstanceOf<FileMakerException>().With.Message.Contains("composite key"));
+            var twoIds = Insert("Customer", "CustomerID", ("Name", "x"));
+            twoIds.KeyColumnNames.Add("Name");
+            Assert.That(async () => await _h.Connector.InsertAsync(twoIds), Throws.InstanceOf<FileMakerException>().With.Message.Contains("composite key"));
+            Assert.That(async () => await _h.Connector.InsertAsync(Insert("Customer", "Name", ("Name", "x"))),
+                Throws.InstanceOf<FileMakerException>().With.Message.Contains("only be written by its key"));
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+
+        [Test]
+        public void キーの列でない列や空のキーでの更新と削除は送らない()
+        {
+            Assert.That(async () => await _h.Connector.UpdateAsync(Update("Customer", "Name", "A", ("CreditLimit", 1m))),
+                Throws.InstanceOf<FileMakerException>().With.Message.Contains("only be written by its key"));
+            Assert.That(async () => await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", null, ("CreditLimit", 1m))),
+                Throws.InstanceOf<FileMakerException>().With.Message.Contains("missing or invalid"));
+            Assert.That(async () => await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "", ("CreditLimit", 1m))),
+                Throws.InstanceOf<FileMakerException>().With.Message.Contains("missing or invalid"));
+            Assert.That(async () => await _h.Connector.DeleteAsync(new ConnectorDeleteCommand { TableName = "Customer", Key = new() { ColumnValue("Name", "A") } }),
+                Throws.InstanceOf<FileMakerException>().With.Message.Contains("only be written by its key"));
+            Assert.That(async () => await _h.Connector.DeleteAsync(new ConnectorDeleteCommand { TableName = "OrderLine", Key = new() { ColumnValue("OrderID", 1), ColumnValue("LineNo", 1) } }),
+                Throws.InstanceOf<FileMakerException>().With.Message.Contains("composite key"));
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+
+        [Test]
+        public async Task 版が空の値の楽観ロックは列が空であることを確かめる()
+        {
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
+            var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
+            update.ExpectedVersion = ColumnValue("LastModified", null);
+
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.True);
+
+            var data = _h.Fake.DataRequests;
+            Assert.That(data.Select(e => e.Method), Is.EqualTo(new[] { HttpMethod.Get, HttpMethod.Patch }));
+            Assert.That(data[0].IsCount, Is.True);
+            Assert.That(data[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq null)"));
+        }
+
+        [Test]
+        public async Task 条件つきの更新は条件に合う行が無ければ書かずにfalse()
+        {
+            _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
+            var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
+            update.ExpectedVersion = ColumnValue("ROWMODID", 3m);
+            update.Where = new ConnectorIsNullCondition { Column = new() { Name = "Deleted" } };
+
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.False);
+
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+            Assert.That(_h.Fake.ReadRequests.Single(e => e.IsCount).Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (ROWMODID eq 3) and (Deleted eq null)"));
+        }
+
+        [Test]
+        public async Task 送る列の無い更新は書かずに行があるかを返す()
+        {
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
+            Assert.That((await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "C5"))).IsUpdated, Is.True);
+            Assert.That(_h.Fake.ReadRequests.Single(e => e.IsCount).Query("$filter"), Is.EqualTo("CustomerID eq 'C5'"));
+
+            _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
+            Assert.That((await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "C9"))).IsUpdated, Is.False);
+            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+        }
+
+        [Test]
+        public async Task 表の定義は求めた名前で返し無い表は理由つきの例外()
+        {
+            var customer = (await _h.Connector.GetTableDefinitionAsync("Customer"))!;
+            Assert.That(customer.Name, Is.EqualTo("Customer"));
+            Assert.That((await _h.Connector.GetTableDefinitionsAsync()).Select(e => e.Name), Does.Contain("Customer").And.Contain("OrderLine"));
+            Assert.That(async () => await _h.Connector.GetTableDefinitionAsync("Nothing"), Throws.InstanceOf<FileMakerException>());
         }
     }
 }

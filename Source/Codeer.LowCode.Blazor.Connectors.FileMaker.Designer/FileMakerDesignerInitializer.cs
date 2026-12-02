@@ -1,5 +1,5 @@
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
-using Codeer.LowCode.Blazor.DataIO.Db;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Designer.Extensibility;
 using Codeer.LowCode.Blazor.Designer.Views.Windows;
 using Codeer.LowCode.Blazor.SystemSettings;
@@ -18,7 +18,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Designer
         /// <summary>
         /// FileMaker のモジュールを設計するための AI 用の仕様ドキュメントを登録する (ai-refresh が _specs/FileMaker.md に書き出す)。
         /// デザイナのアプリの OnStartup で、base.OnStartup(e) より前に呼ぶ。
-        /// これを呼ぶと、<see cref="CreateDbAccessor"/> の IDbAccessor は FileMaker の表の定義を、プロジェクトのサーバー専用ファイルに保存したファイルから読む
+        /// これを呼ぶと、<see cref="CreateConnectors"/> のコネクターは FileMaker の表の定義を、プロジェクトのサーバー専用ファイルに保存したファイルから読む
         /// (FileMaker に取りに行くのは Tools のメニューで更新したときだけ。headless の CLI でも同じ)。
         /// </summary>
         public static void Initialize(DesignerEnvironment designerEnvironment)
@@ -46,14 +46,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Designer
         }
 
         /// <summary>
-        /// デザイナ用の IDbAccessor (IDbAccessorFactory の実装で使う)。FileMaker 以外のデータソースは inner が受け持つ。
+        /// デザイナ用の FileMaker のコネクター (IDbAccessorFactory の実装で、DbAccessor の Connectors に渡す)。dataSources のうち FileMaker のデータソースごとに 1 つ。
         /// FileMaker の表の定義はプロジェクトのメタ情報のファイル (サーバー専用ファイル) から読む。プロジェクトを開いていなければ FileMaker の $metadata を読む。
         /// </summary>
-        public static IDbAccessor CreateDbAccessor(IDbAccessor inner, IEnumerable<DataSource> dataSources)
+        public static IDataSourceConnector[] CreateConnectors(IEnumerable<DataSource> dataSources)
         {
             var directory = GetProjectDirectory();
-            return new FileMakerDbAccessor(inner, FileMakerConnection.FromDataSources(dataSources),
-                string.IsNullOrEmpty(directory) ? null : FileMakerMetadataFile.FromProject(directory));
+            var metadataFile = string.IsNullOrEmpty(directory) ? null : FileMakerMetadataFile.FromProject(directory);
+            return FileMakerConnection.FromDataSources(dataSources).Select(e => (IDataSourceConnector)new FileMakerConnector(e, metadataFile)).ToArray();
         }
 
         static string? GetProjectDirectory()

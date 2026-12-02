@@ -2,6 +2,7 @@ using Codeer.LowCode.Blazor.Aggregation;
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -43,8 +44,21 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         static string Text(byte[] bytes) => Encoding.UTF8.GetString(bytes);
         static string Base64(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
 
-        Task<int> UpdateAsync(object? value, string code = "P-100")
-            => _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, $"update \"Products\" set \"{Column}\"=@p0 where \"ProductCode\"=@pid0", new() { ["@p0"] = value, ["@pid0"] = code });
+        static ConnectorColumnValue ColumnValue(string column, object? value) => new() { ColumnName = column, Value = value };
+
+        //コネクターの更新 (書けた行の数: 1 か 0)
+        async Task<int> UpdateColumnsAsync(string code, params ConnectorColumnValue[] values)
+            => (await _h.Connector.UpdateAsync(new ConnectorUpdateCommand { TableName = "Products", Values = values.ToList(), Key = new() { ColumnValue("ProductCode", code) } })).IsUpdated ? 1 : 0;
+
+        Task<int> UpdateAsync(object? value, string code = "P-100") => UpdateColumnsAsync(code, ColumnValue(Column, value));
+
+        Task<ConnectorInsertResult> InsertAsync(string code, string name, object? container)
+            => _h.Connector.InsertAsync(new ConnectorInsertCommand
+            {
+                TableName = "Products",
+                KeyColumnNames = new() { "ProductCode" },
+                Values = new() { ColumnValue("ProductCode", code), ColumnValue("ProductName", name), ColumnValue(Column, container) },
+            });
 
         MockContainer? Stored(string code) => (MockContainer?)_h.Mock.GetRow("Products", code)![Column];
 
@@ -57,7 +71,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var definition = await _h.Connection.GetTableDefinitionAsync("Products");
             Assert.That(definition.FindColumn(Column)!.Kind, Is.EqualTo(FileMakerColumnKind.Container));
-            var table = (await _h.Accessor.GetCustomTableDefinitionsAsync(TestConnections.DataSourceName, "Products"))!;
+            var table = (await _h.Connector.GetTableDefinitionAsync("Products"))!;
             var dbColumn = table.Columns.Single(e => e.Name == Column);
             Assert.That((dbColumn.RawDbTypeName, dbColumn.NetTypeFullName), Is.EqualTo(("filemaker_container", typeof(string).FullName)));
         }
@@ -126,8 +140,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 差し替えはほかの列と同じ本文にBase64とファイル名と種類の注釈で送る()
         {
             var value = new JsonObject { ["Name"] = "spec.pdf", ["ContentType"] = "application/pdf", ["Base64"] = Base64("%PDF-1.4"), ["Size"] = 8, ["HasFile"] = true, ["Guid"] = "x" }.ToJsonString();
-            Assert.That(await _h.Accessor.ExecuteAsync(TestConnections.DataSourceName, $"update \"Products\" set \"ProductName\"=@p0,\"{Column}\"=@p1 where \"ProductCode\"=@pid0",
-                new() { ["@p0"] = "新しい名前", ["@p1"] = value, ["@pid0"] = "P-100" }), Is.EqualTo(1));
+            Assert.That(await UpdateColumnsAsync("P-100", ColumnValue("ProductName", "新しい名前"), ColumnValue(Column, value)), Is.EqualTo(1));
 
             var body = JsonNode.Parse(_h.WriteRequests.Single().Body!)!.AsObject();
             //送るのは Name・ContentType・Base64 だけ (余計なキーは届かない)
@@ -160,10 +173,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 作成では差し替えだけ送る()
         {
-            var sql = $"insert into \"Products\"(\"ProductCode\",\"ProductName\",\"{Column}\") values(@p0,@p1,@p2) returning \"ProductCode\"";
-            await _h.Accessor.InsertAsync(TestConnections.DataSourceName, sql,
-                new() { ["@p0"] = "P-900", ["@p1"] = "新規", ["@p2"] = new JsonObject { ["Name"] = "a.txt", ["ContentType"] = "text/plain", ["Base64"] = Base64("abc") }.ToJsonString() });
-            await _h.Accessor.InsertAsync(TestConnections.DataSourceName, sql, new() { ["@p0"] = "P-901", ["@p1"] = "新規 2", ["@p2"] = "{\"Deleted\":true}" });
+            await InsertAsync("P-900", "新規", new JsonObject { ["Name"] = "a.txt", ["ContentType"] = "text/plain", ["Base64"] = Base64("abc") }.ToJsonString());
+            await InsertAsync("P-901", "新規 2", "{\"Deleted\":true}");
 
             var posts = _h.WriteRequests.Where(e => e.Method == "POST").Select(e => JsonNode.Parse(e.Body!)!.AsObject()).ToList();
             Assert.That(posts[0].Select(e => e.Key), Does.Contain(Column).And.Contain(Column + "@com.filemaker.odata.Filename"));
@@ -192,9 +203,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 空のファイルは作成でも本体の保存でもエラーで送らない()
         {
             var empty = new JsonObject { ["Name"] = "empty.txt", ["ContentType"] = "text/plain", ["Base64"] = string.Empty }.ToJsonString();
-            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Accessor.InsertAsync(TestConnections.DataSourceName,
-                $"insert into \"Products\"(\"ProductCode\",\"ProductName\",\"{Column}\") values(@p0,@p1,@p2) returning \"ProductCode\"",
-                new() { ["@p0"] = "P-902", ["@p1"] = "空", ["@p2"] = empty }))!;
+            var e = Assert.ThrowsAsync<FileMakerException>(() => InsertAsync("P-902", "空", empty))!;
             Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.InvalidRequest));
 
             var data = new ModuleData { Name = "Product" };
@@ -222,9 +231,16 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             aggregate.Groups.Add(new ValueGroup { Variable = "CatalogText.Value" });
             aggregate.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
             Assert.ThrowsAsync<FileMakerException>(() => _h.IO.AggregateAsync(aggregate));
-            Assert.That(async () => await _h.Accessor.QueryAsync(TestConnections.DataSourceName,
-                $"select \"a\".\"ProductCode\" from \"Products\" \"a\" inner join \"Products\" \"b\" on \"a\".\"{Column}\" = \"b\".\"{Column}\"", new()),
-                Throws.InstanceOf<FileMakerException>());
+            var joined = new ConnectorSelectQuery
+            {
+                Source = new ConnectorRowSource
+                {
+                    TableName = "Products",
+                    Joins = new() { new ConnectorJoin { JoinId = 0, TableName = "Products", FromColumn = new() { Name = Column }, ToColumnName = Column } },
+                },
+                Columns = new() { new ConnectorColumnRef { Name = "ProductCode" } },
+            };
+            Assert.That(async () => await _h.Connector.SelectAsync(joined), Throws.InstanceOf<FileMakerException>());
             Assert.That(ValueRequests, Is.Empty);
         }
 
@@ -247,7 +263,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         // ---------------------------------------------------------------- ダウンロード
 
         Task<FileMakerContainerFile?> DownloadAsync(string? module = "Product", string? id = "P-100", string? field = "Catalog")
-            => _h.Accessor.GetContainerAsync(_h.IO, _h.Design, module, id, field);
+            => FileMakerContainers.GetContainerAsync(_h.Accessor, _h.IO, _h.Design, module, id, field);
 
         [Test]
         public async Task ダウンロードは名前と中身を返す()
@@ -289,8 +305,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 module.Fields.Add(new FileMakerContainerFieldDesign { Name = "Catalog", DbColumn = Column });
                 ((IEditableModuleDesign)d.Modules).Add(module);
             });
-            Assert.That(await _h.Accessor.GetContainerAsync(_h.IO, _h.Design, "Local", "P-100", "Catalog"), Is.Null);
-            Assert.That(_h.Inner.Calls, Is.Empty);
+            Assert.That(await FileMakerContainers.GetContainerAsync(_h.Accessor, _h.IO, _h.Design, "Local", "P-100", "Catalog"), Is.Null);
             Assert.That(ValueRequests, Is.Empty);
         }
 
@@ -327,7 +342,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             });
             await UpdateAsync(new JsonObject { ["Name"] = "a.txt", ["Base64"] = Base64("abc") }.ToJsonString(), "P-210");
 
-            var file = await _h.Accessor.GetContainerAsync(_h.IO, _h.Design, "ProductSoft", code, "Catalog");
+            var file = await FileMakerContainers.GetContainerAsync(_h.Accessor, _h.IO, _h.Design, "ProductSoft", code, "Catalog");
             Assert.That(file != null, Is.EqualTo(found));
         }
 
@@ -455,7 +470,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [TestCase("Doc", "7", "Doc(ROWID=7)", "File", Description = "主キーがオブジェクトフィールドの表")]
         public async Task ダウンロードは書き込みと同じ形で行を指す(string module, string id, string record, string column)
         {
-            var file = await _h.Accessor.GetContainerAsync(_h.IO, _h.Design, module, id, "File");
+            var file = await FileMakerContainers.GetContainerAsync(_h.Accessor, _h.IO, _h.Design, module, id, "File");
             Assert.That(file!.Content, Is.EqualTo(new byte[] { 1, 2, 3 }));
             Assert.That(_h.Fake.ReadRequests.Single(e => e.Path.EndsWith("/$value")).Resource, Is.EqualTo($"{record}/{column}/$value"));
 

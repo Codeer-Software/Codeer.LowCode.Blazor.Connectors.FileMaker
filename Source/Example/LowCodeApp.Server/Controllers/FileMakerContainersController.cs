@@ -1,4 +1,5 @@
 using Codeer.LowCode.Blazor.Connectors.FileMaker;
+using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.Extras.Server.AuditLog;
 using LowCodeApp.Server.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
@@ -28,7 +29,7 @@ namespace LowCodeApp.Server.Controllers
         public async Task<IActionResult> DownloadAsync(string? module, string? id, string? field)
         {
             _audit.AddTarget(module ?? string.Empty, id, $"FileMakerContainer:{field}");
-            var file = await _dataService.FileMaker.GetContainerAsync(_dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field);
+            var file = await FileMakerContainers.GetContainerAsync(_dataService.DbAccess, _dataService.ModuleDataIO, _dataService.Design.DesignData, module, id, field);
             if (file == null) return NotFound();
             //ブラウザで開かせない (保存させる)。ファイル名は File が Content-Disposition に符号化して入れる
             Response.Headers.XContentTypeOptions = "nosniff";

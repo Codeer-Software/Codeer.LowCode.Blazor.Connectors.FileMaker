@@ -7,7 +7,7 @@
     },
     {
       "Name": "FileMaker",
-      "DataSourceType": "PostgreSQL"
+      "DataSourceType": "Connector"
     }
   ],
   "FileStorageNames": [

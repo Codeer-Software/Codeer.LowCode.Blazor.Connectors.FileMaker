@@ -86,7 +86,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         public string? KeyLiteral(object value)
         {
             var keyColumn = KeyColumns[0];
-            var literal = ODataTranslator.LiteralFor(FindColumn(keyColumn)!.Kind, value);
+            var literal = OData.LiteralFor(FindColumn(keyColumn)!.Kind, value);
             return literal != null && RowIdByName && keyColumn == RowIdColumn ? RowIdColumn + "=" + literal : literal;
         }
 

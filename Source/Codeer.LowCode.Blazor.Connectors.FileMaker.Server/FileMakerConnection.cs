@@ -420,7 +420,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             else if (Uri.TryCreate(new Uri(TableUrl(table)), location, out var resolved)) url = resolved.AbsoluteUri;
             else return null;
             if (!IsOwnUrl(url)) return null;
-            url += (url.Contains('?') ? "&" : "?") + "$select=" + Uri.EscapeDataString(ODataTranslator.Name(column));
+            url += (url.Contains('?') ? "&" : "?") + "$select=" + Uri.EscapeDataString(OData.Name(column));
             using var response = await SendAsync(() =>
             {
                 var request = new HttpRequestMessage(HttpMethod.Get, url);

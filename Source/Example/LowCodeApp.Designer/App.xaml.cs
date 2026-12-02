@@ -10,7 +10,7 @@ public partial class App : DesignerApp
 {
     protected override void OnStartup(StartupEventArgs e)
     {
-        //DB への接続 (FileMaker のデータソースは DbAccessorFactory で包む)
+        //DB への接続 (FileMaker のデータソースは DbAccessorFactory でコネクターを渡す)
         Services.AddSingleton<IDbAccessorFactory, DbAccessorFactory>();
 
         //Extras のフィールド (Example/Design のユーザーモジュールのログイン設定)

@@ -1,3 +1,5 @@
+using Codeer.LowCode.Blazor.DataIO.Connectors;
+using Codeer.LowCode.Blazor.Repository.Match;
 using System.Globalization;
 using System.Text.Json;
 
@@ -6,42 +8,49 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
     /// <summary>
     /// 読み出しの計画 (<see cref="ODataRead"/> / <see cref="ODataAggregate"/>) を OData の要求で実行する。
     /// 別の表を読んで値を集める条件 (結合先の列の条件・一覧をまたぐ条件) は、値を集めてから主表の条件 (列 eq a or 列 eq b ...) に読み替える。
-    /// 1 回の要求に入れる値の数 (<see cref="ODataTranslator.JoinBatchSize"/>) を超えるときは要求を分けて全部読み、メモリで重ね・並べ・ページを切る。
+    /// 1 回の要求に入れる値の数 (<see cref="OData.JoinBatchSize"/>) を超えるときは要求を分けて全部読み、メモリで重ね・並べ・ページを切る。
     /// どの読み方でも MaxRows を超えたらエラーにする (黙って切り捨てない)。
     /// </summary>
     static class ODataExecutor
     {
         // ---------------------------------------------------------------- 一覧・件数
 
-        internal static async Task<List<IDictionary<string, object>>> ReadAsync(FileMakerConnection connection, ODataRead read)
+        internal static async Task<ConnectorSelectResult> ReadAsync(FileMakerConnection connection, ODataRead read)
         {
+            var result = new ConnectorSelectResult();
             var maxRows = connection.Settings.MaxRows;
             var joins = NeededJoins(read.Joins, read.MainAlias, read.Columns.Select(e => e.Alias).Concat(read.Order.Select(e => e.Alias)));
             var filter = read.IsEmpty ? new ConstNode(false) : read.Where == null ? null : await ResolveAsync(connection, read.Where, read.Definition);
             if (filter is ConstNode constant)
             {
-                if (!constant.Value) return read.IsCount ? CountResult(0) : new();
+                if (!constant.Value)
+                {
+                    if (read.IncludeTotalCount) result.TotalCount = 0;
+                    return result;
+                }
                 filter = null;
             }
             var fits = Fits(filter);
-            read.Filter = filter == null || !fits ? null : ODataTranslator.Render(filter, true);
+            read.Filter = filter == null || !fits ? null : OData.Render(filter, true);
+            //条件に合う行を全部読む読み方か (要求を分ける・結合先の列で並べる)。そのときは件数も読んだ行を数える
+            var readsAll = !fits || read.HasJoinedOrder;
 
-            if (read.IsCount)
+            if (read.IncludeTotalCount && (!readsAll || read.Limit == 0))
             {
                 //件数は GET {表}/$count?$filter=... (一覧の件数の注釈の名前に頼らない)。要求を分けたときは分けて読んだ行を数える
-                if (fits) return CountResult(await connection.ReadCountAsync(connection.TableUrl(read.Table) + read.ToCountQuery()));
-                var rows = await ReadFilteredAsync(connection, read.Table, read.Definition, filter!, read.Definition.KeyColumns, maxRows);
-                return CountResult(rows.Count);
+                result.TotalCount = fits
+                    ? ToCount(await connection.ReadCountAsync(connection.TableUrl(read.Table) + read.ToCountQuery()))
+                    : (await ReadFilteredAsync(connection, read.Table, read.Definition, filter!, read.Definition.KeyColumns, maxRows)).Count;
             }
-            if (read.Limit == 0) return new();
+            if (read.Limit == 0) return result;
 
             List<Dictionary<string, object?>> mainRows;
             Dictionary<string, List<Dictionary<string, object?>?>> rowsByAlias;
-            if (fits && !read.HasJoinedOrder)
+            if (!readsAll)
             {
                 //そのまま 1 回の要求 (並び・ページングも FileMaker)
-                mainRows = (await FileMakerDbAccessor.ReadRowsAsync(connection, connection.TableUrl(read.Table) + read.ToQuery(), read.Limit, read.Limit == null ? maxRows : null))
-                    .Select(e => FileMakerDbAccessor.ToValues(read.Definition, e)).ToList();
+                mainRows = (await FileMakerConnector.ReadRowsAsync(connection, connection.TableUrl(read.Table) + read.ToQuery(), read.Limit, read.Limit == null ? maxRows : null))
+                    .Select(e => FileMakerConnector.ToValues(read.Definition, e)).ToList();
                 rowsByAlias = await JoinAsync(connection, read.MainAlias, joins, mainRows);
             }
             else
@@ -52,6 +61,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 mainRows = filter == null
                     ? await ReadAllAsync(connection, read.Table, read.Definition, columns, maxRows)
                     : await ReadFilteredAsync(connection, read.Table, read.Definition, filter, columns, maxRows);
+                if (read.IncludeTotalCount) result.TotalCount = mainRows.Count;
                 if (read.HasJoinedOrder)
                 {
                     rowsByAlias = await JoinAsync(connection, read.MainAlias, joins, mainRows);
@@ -69,28 +79,37 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 }
             }
 
-            var result = new List<IDictionary<string, object>>();
             for (var i = 0; i < mainRows.Count; i++)
             {
-                var row = new Dictionary<string, object>();
-                foreach (var column in read.Columns)
+                var row = new object?[read.Columns.Count];
+                for (var c = 0; c < row.Length; c++)
                 {
                     object? value = null;
-                    rowsByAlias[column.Alias][i]?.TryGetValue(column.Column, out value);
-                    row[column.Key] = value!;
+                    rowsByAlias[read.Columns[c].Alias][i]?.TryGetValue(read.Columns[c].Column, out value);
+                    row[c] = value;
                 }
-                result.Add(row);
+                result.Rows.Add(row);
             }
             return result;
         }
 
-        static List<IDictionary<string, object>> CountResult(long count) => new() { new Dictionary<string, object> { ["count"] = count } };
+        /// <summary>条件に合う行の数 (書き込みの前の確かめ)。条件は主表の比較だけ (1 回の要求に書ける)。</summary>
+        internal static async Task<int> CountAsync(FileMakerConnection connection, string table, FilterNode filter)
+        {
+            filter = OData.Fold(filter);
+            if (filter is ConstNode constant && !constant.Value) return 0;
+            var query = new List<(string, string)>();
+            if (filter is not ConstNode) query.Add(("$filter", OData.Render(filter, true)));
+            return ToCount(await connection.ReadCountAsync(connection.TableUrl(table) + "/$count" + OData.ToQueryString(query)));
+        }
+
+        static int ToCount(long count) => checked((int)count);
 
         //主表の行に結合先の行を付ける (別名 → 行ごとの値。結合先が無い行は null)
         static async Task<Dictionary<string, List<Dictionary<string, object?>?>>> JoinAsync(FileMakerConnection connection, string mainAlias, List<ODataJoin> joins, List<Dictionary<string, object?>> mainRows)
         {
             var rowsByAlias = new Dictionary<string, List<Dictionary<string, object?>?>> { [mainAlias] = mainRows.Cast<Dictionary<string, object?>?>().ToList() };
-            foreach (var join in joins) rowsByAlias[join.Alias] = await FileMakerDbAccessor.ReadJoinAsync(connection, join, rowsByAlias[join.SourceAlias]);
+            foreach (var join in joins) rowsByAlias[join.Alias] = await FileMakerConnector.ReadJoinAsync(connection, join, rowsByAlias[join.SourceAlias]);
             return rowsByAlias;
         }
 
@@ -148,7 +167,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             if (a is decimal da && b is decimal db) return da.CompareTo(db);
             if (a is string sa && b is string sb) return string.CompareOrdinal(sa, sb);
             if (a.GetType() == b.GetType() && a is IComparable comparable) return comparable.CompareTo(b);
-            return string.CompareOrdinal(ODataTranslator.KeyText(a), ODataTranslator.KeyText(b));
+            return string.CompareOrdinal(OData.KeyText(a), OData.KeyText(b));
         }
 
         // ---------------------------------------------------------------- 条件の読み替え
@@ -156,12 +175,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         /// <summary>
         /// 条件の中の「別の表を読んで集める値との一致」(<see cref="InSetNode"/>) を、値を集めて <see cref="ValuesNode"/> にし、畳み直す。
         /// 集めた値が無ければ偽。table はこの条件で絞る表 (値の書き方を列の種類に合わせる)。
-        /// 結果の not は集めた値との一致の直前まで押し下げてある (<see cref="ODataTranslator.PushNotToValues"/>)。
+        /// 結果の not は集めた値との一致の直前まで押し下げてある (<see cref="OData.PushNotToValues"/>)。
         /// </summary>
         internal static async Task<FilterNode> ResolveAsync(FileMakerConnection connection, FilterNode node, FileMakerTableDefinition table)
         {
             var cache = new Dictionary<KeySource, List<object>>(ReferenceEqualityComparer.Instance);
-            return ODataTranslator.PushNotToValues(ODataTranslator.Fold(await ResolveCoreAsync(connection, ODataTranslator.Fold(node), table, cache)));
+            return OData.PushNotToValues(OData.Fold(await ResolveCoreAsync(connection, OData.Fold(node), table, cache)));
         }
 
         static async Task<FilterNode> ResolveCoreAsync(FileMakerConnection connection, FilterNode node, FileMakerTableDefinition table, Dictionary<KeySource, List<object>> cache)
@@ -181,9 +200,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                         {
                             //列の種類で書けない値 (数字の列に文字・日付の列に時刻のある日時など) はその列のどの行とも一致しない。
                             //突き合わせの文字も列の種類に寄せた値で作る (読んだ行の値と同じ型にする)
-                            var normalized = ODataTranslator.NormalizeFor(kind, value);
-                            var literal = normalized == null ? null : ODataTranslator.LiteralFor(kind, normalized);
-                            if (literal != null) literals.Add(new KeyLiteral(ODataTranslator.KeyText(normalized!), literal));
+                            var normalized = OData.NormalizeFor(kind, value);
+                            var literal = normalized == null ? null : OData.LiteralFor(kind, normalized);
+                            if (literal != null) literals.Add(new KeyLiteral(OData.KeyText(normalized!), literal));
                         }
                         return literals.Count == 0 ? new ConstNode(false) : new ValuesNode(inSet.Column, literals);
                     }
@@ -220,15 +239,15 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             foreach (var row in rows)
             {
                 if (!row.TryGetValue(source.Column, out var value) || value == null) continue;
-                if (seen.Add(ODataTranslator.KeyText(value))) values.Add(value);
+                if (seen.Add(OData.KeyText(value))) values.Add(value);
             }
             return values;
         }
 
-        /// <summary>条件を 1 回の要求に書けるか (集めた値と比較の数が <see cref="ODataTranslator.JoinBatchSize"/> 以下。集めた値が無い条件は本体が書いたまま)。</summary>
-        internal static bool Fits(FilterNode? filter) => filter == null || !HasValues(filter) || Atoms(filter) <= ODataTranslator.JoinBatchSize;
+        /// <summary>条件を 1 回の要求に書けるか (集めた値と比較の数が <see cref="OData.JoinBatchSize"/> 以下。集めた値が無い条件はそのまま書く)。</summary>
+        internal static bool Fits(FilterNode? filter) => filter == null || !HasValues(filter) || Atoms(filter) <= OData.JoinBatchSize;
 
-        static bool HasValues(FilterNode node) => ODataTranslator.HasValues(node);
+        static bool HasValues(FilterNode node) => OData.HasValues(node);
 
         //比較の数 (集めた値は値の数。その not は列が空の行を明示する比較も数える)
         static int Atoms(FilterNode node) => node switch
@@ -246,14 +265,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         static async Task<List<Dictionary<string, object?>>> ReadAllAsync(FileMakerConnection connection, string table, FileMakerTableDefinition definition, List<string> columns, int maxRows)
         {
             var query = new List<(string, string)>();
-            if (columns.Count != 0) query.Add(("$select", string.Join(",", columns.Distinct().Select(ODataTranslator.Name))));
-            return (await FileMakerDbAccessor.ReadRowsAsync(connection, connection.TableUrl(table) + ODataTranslator.ToQueryString(query), null, maxRows))
-                .Select(e => FileMakerDbAccessor.ToValues(definition, e)).ToList();
+            if (columns.Count != 0) query.Add(("$select", string.Join(",", columns.Distinct().Select(OData.Name))));
+            return (await FileMakerConnector.ReadRowsAsync(connection, connection.TableUrl(table) + OData.ToQueryString(query), null, maxRows))
+                .Select(e => FileMakerConnector.ToValues(definition, e)).ToList();
         }
 
         /// <summary>
         /// 条件に合う行を全部読む (順不同・MaxRows まで)。columns が空なら $select を付けない (全部の列)。
-        /// 1 回の要求に書けない条件 (集めた値と比較の数が <see cref="ODataTranslator.JoinBatchSize"/> を超える) は、and でつながる条件ごとに分けて:
+        /// 1 回の要求に書けない条件 (集めた値と比較の数が <see cref="OData.JoinBatchSize"/> を超える) は、and でつながる条件ごとに分けて:
         /// <list type="bullet">
         /// <item>集めた値を含まない条件 (主表の比較) と、集めた値を含む条件のうち収まるもの (値の少ない順) は要求に書く</item>
         /// <item>残りの条件は読んだ行をメモリで評価する。要求には、その条件の集めた値との一致を「真」に緩めた条件 (主表の比較だけ) を書いて読む行を絞る。
@@ -266,7 +285,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             FileMakerConnection connection, string table, FileMakerTableDefinition definition, FilterNode filter, IEnumerable<string> columns, int maxRows)
         {
             var select = columns.ToList();
-            filter = ODataTranslator.PushNotToValues(filter);
+            filter = OData.PushNotToValues(filter);
             if (filter is ConstNode constant) return constant.Value ? await ReadAllAsync(connection, table, definition, select, maxRows) : new();
             if (Fits(filter)) return await ReadOnceAsync(connection, table, definition, filter, select, maxRows);
 
@@ -283,7 +302,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             foreach (var i in indices.Where(i => !inRequest[i]).OrderBy(i => Atoms(conjuncts[i])).ToList())
             {
                 var extra = Atoms(conjuncts[i]) - Atoms(relaxed[i]);
-                if (ODataTranslator.JoinBatchSize - termRoom < used + extra) continue;
+                if (OData.JoinBatchSize - termRoom < used + extra) continue;
                 inRequest[i] = true;
                 used += extra;
             }
@@ -293,7 +312,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             int? driver = null;
             if (!indices.Any(i => inRequest[i] && IsDrivable(conjuncts[i])))
                 driver = memory.Where(i => IsDrivable(conjuncts[i])).OrderBy(i => Atoms(conjuncts[i])).Select(i => (int?)i).FirstOrDefault();
-            var baseFilter = ODataTranslator.Fold(new AndNode(indices.Select(i => inRequest[i] ? conjuncts[i] : relaxed[i]).ToList()));
+            var baseFilter = OData.Fold(new AndNode(indices.Select(i => inRequest[i] ? conjuncts[i] : relaxed[i]).ToList()));
 
             //メモリで評価する条件の中の主表の比較 (集めた値を含まない一番外側の部分)。真偽は要求でキーを読んで知る
             var terms = new Dictionary<string, FilterNode>(StringComparer.Ordinal);
@@ -302,7 +321,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             var pieces = new List<FilterNode?> { null };
             if (driver != null)
             {
-                var room = ODataTranslator.JoinBatchSize - Atoms(baseFilter) - termRoom;
+                var room = OData.JoinBatchSize - Atoms(baseFilter) - termRoom;
                 if (0 < room)
                 {
                     pieces = DriverPieces(conjuncts[driver.Value], room);
@@ -324,7 +343,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var piece in pieces)
             {
-                var unit = piece == null ? baseFilter : ODataTranslator.Fold(new AndNode(new List<FilterNode> { piece, baseFilter }));
+                var unit = piece == null ? baseFilter : OData.Fold(new AndNode(new List<FilterNode> { piece, baseFilter }));
                 if (unit is ConstNode { Value: false }) continue;
                 var rows = unit is ConstNode
                     ? await ReadAllAsync(connection, table, definition, readColumns, maxRows)
@@ -336,7 +355,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 {
                     foreach (var (text, term) in terms)
                     {
-                        var termFilter = ODataTranslator.Fold(new AndNode(new List<FilterNode> { term, unit }));
+                        var termFilter = OData.Fold(new AndNode(new List<FilterNode> { term, unit }));
                         var termRows = termFilter is ConstNode c
                             ? (c.Value ? await ReadAllAsync(connection, table, definition, definition.KeyColumns.ToList(), maxRows) : new())
                             : await ReadOnceAsync(connection, table, definition, termFilter, definition.KeyColumns.ToList(), maxRows);
@@ -348,7 +367,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 {
                     var key = RowKey(definition, row);
                     if (seen.Contains(key)) continue;
-                    if (!evaluate.All(e => Evaluate(e, row, term => termKeys[ODataTranslator.Render(term, true)].Contains(key)))) continue;
+                    if (!evaluate.All(e => Evaluate(e, row, term => termKeys[OData.Render(term, true)].Contains(key)))) continue;
                     seen.Add(key);
                     result.Add(row);
                 }
@@ -362,14 +381,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             FileMakerConnection connection, string table, FileMakerTableDefinition definition, FilterNode filter, List<string> select, int maxRows)
         {
             var query = new List<(string, string)>();
-            if (select.Count != 0) query.Add(("$select", string.Join(",", select.Distinct().Select(ODataTranslator.Name))));
-            query.Add(("$filter", ODataTranslator.Render(filter, true)));
-            return (await FileMakerDbAccessor.ReadRowsAsync(connection, connection.TableUrl(table) + ODataTranslator.ToQueryString(query), null, maxRows))
-                .Select(e => FileMakerDbAccessor.ToValues(definition, e)).ToList();
+            if (select.Count != 0) query.Add(("$select", string.Join(",", select.Distinct().Select(OData.Name))));
+            query.Add(("$filter", OData.Render(filter, true)));
+            return (await FileMakerConnector.ReadRowsAsync(connection, connection.TableUrl(table) + OData.ToQueryString(query), null, maxRows))
+                .Select(e => FileMakerConnector.ToValues(definition, e)).ToList();
         }
 
         //集めた値との一致 (とその not) を「真」に緩めた条件 (主表の比較だけが残る。元の条件に合う行はこの条件にも合う)
-        static FilterNode Relax(FilterNode node) => ODataTranslator.Fold(RelaxCore(node));
+        static FilterNode Relax(FilterNode node) => OData.Fold(RelaxCore(node));
 
         static FilterNode RelaxCore(FilterNode node) => node switch
         {
@@ -418,7 +437,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     foreach (var child in any.Children) CollectTerms(child, terms);
                     return;
                 default:
-                    terms.TryAdd(ODataTranslator.Render(node, true), node);
+                    terms.TryAdd(OData.Render(node, true), node);
                     return;
             }
         }
@@ -450,7 +469,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             => new($"The query returned more than {maxRows} rows (MaxRows of the FileMaker data source). Narrow the condition or use paging.", FileMakerErrorKind.InvalidRequest);
 
         static string RowKey(FileMakerTableDefinition definition, Dictionary<string, object?> row)
-            => string.Join("\u0001", definition.KeyColumns.Select(e => row.GetValueOrDefault(e) is { } value ? ODataTranslator.KeyText(value) : "\u0000"));
+            => string.Join("\u0001", definition.KeyColumns.Select(e => row.GetValueOrDefault(e) is { } value ? OData.KeyText(value) : "\u0000"));
 
         // ---------------------------------------------------------------- 集計
 
@@ -458,47 +477,51 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         sealed class Member
         {
             public Dictionary<string, Dictionary<string, object?>?> Rows { get; } = new(StringComparer.Ordinal);
-            public Dictionary<AggregateFunctionCall, object?>? Measures { get; set; }
+            public Dictionary<AggregateValue, object?>? Measures { get; set; }
             public long Count { get; set; } = 1;
         }
 
         /// <summary>
         /// 集計を実行する。条件・軸・集計値を $apply (filter / groupby / aggregate) にして FileMaker で集計し、
-        /// 結合先の列 (軸・最小・最大) は主表の結合元の列で細かく集計してから結合先を読み、メモリでまとめ直す。
+        /// 結合先の列 (軸・軸の表示名・最小・最大) は主表の結合元の列で細かく集計してから結合先を読み、メモリでまとめ直す。
         /// $apply で書けない集計 (細かく集計した値からまとめ直せない平均・重複なしの件数、結合先の列の合計・平均・重複なしの件数、複合キーの表、1 回の要求に書けない条件) は、行を読んでメモリで集計する (MaxRows まで)。
-        /// 行数 (count(*)) は countdistinct(キーの列) で数える (公式の集計関数。キーは重ならず空でない)。
+        /// 行数は countdistinct(キーの列) で数える (公式の集計関数。キーは重ならず空でない)。
         /// </summary>
-        internal static async Task<List<IDictionary<string, object>>> AggregateAsync(FileMakerConnection connection, ODataAggregate plan)
+        internal static async Task<ConnectorAggregateResult> AggregateAsync(FileMakerConnection connection, ODataAggregate plan)
         {
             var maxRows = connection.Settings.MaxRows;
             var filter = plan.IsEmpty ? new ConstNode(false) : plan.Where == null ? null : await ResolveAsync(connection, plan.Where, plan.Definition);
             var isEmpty = filter is ConstNode { Value: false };
             if (filter is ConstNode) filter = null;
 
-            //行を選ぶ定義 (WithinGroupsOf): 先にその集計を実行して、選ばれた軸の値の組を集める。1 行も無ければどの行も選ばれない
+            //行を選ぶ集計 (WithinGroupsOf): 先にその集計を実行して、選ばれた軸の値の組を集める。1 行も無ければどの行も選ばれない
             HashSet<string>? withinKeys = null;
-            var withinColumns = plan.Within?.On.Select(e => e.Outer).ToList() ?? new();
+            var withinColumns = plan.WithinColumns;
             if (plan.Within != null && !isEmpty)
             {
-                var selected = await AggregateAsync(connection, plan.Within.Plan);
-                if (selected.Count == 0) isEmpty = true;
-                withinKeys = selected.Select(row => TupleKey(plan.Within.On.Select(e => row.TryGetValue(e.InnerAlias, out var value) ? value : null))).ToHashSet(StringComparer.Ordinal);
+                var selected = await AggregateAsync(connection, plan.Within);
+                if (selected.Rows.Count == 0) isEmpty = true;
+                withinKeys = selected.Rows.Select(row => TupleKey(row.GroupValues)).ToHashSet(StringComparer.Ordinal);
             }
 
-            //細かく集計する列 (主表): 主表の軸と、行を選ぶ定義で突き合わせる主表の列と、結合先の列の元になる主表の列
+            //集計する値: 本体が渡した値と、軸の表示名 (軸の値が同じ行では同じ値なので、グループの中の最小で読む)。同じものは 1 回だけ計算する
+            var displays = plan.Displays.Select(e => e == null ? null : new AggregateValue(AggregateFunction.Min, e)).ToList();
+            var measures = plan.Measures.Concat(displays.OfType<AggregateValue>()).Distinct().ToList();
+
+            //細かく集計する列 (主表): 主表の軸と、行を選ぶ集計の軸のうち主表の列と、結合先の列の元になる主表の列
             var mainGroups = plan.Groups.Where(e => e.Alias == plan.MainAlias).Select(e => e.Column).ToList();
-            var joinedColumns = plan.Groups.Concat(plan.Measures.Where(e => e.Column != null).Select(e => e.Column!)).Concat(withinColumns)
+            var joinedColumns = plan.Groups.Concat(measures.Where(e => e.Column != null).Select(e => e.Column!)).Concat(withinColumns)
                 .Where(e => e.Alias != plan.MainAlias).ToList();
             var fineColumns = mainGroups.Concat(withinColumns.Where(e => e.Alias == plan.MainAlias).Select(e => e.Column))
                 .Concat(joinedColumns.Select(e => RootSourceColumn(plan, e.Alias))).Distinct().ToList();
             //日付を期間に丸める軸は、丸める前の値で細かく分けてからメモリで丸めてまとめ直す (FileMaker の OData の集計に日付の関数が無い)
             var needMerge = joinedColumns.Any(e => plan.Groups.Contains(e)) || fineColumns.Any(e => !mainGroups.Contains(e)) ||
                             plan.Groups.Concat(withinColumns).Any(e => e.Bucket != null);
-            var mainMeasures = plan.Measures.Where(e => e.Column != null && e.Column.Alias == plan.MainAlias).ToList();
+            var mainMeasures = measures.Where(e => e.Column != null && e.Column.Alias == plan.MainAlias).ToList();
             //結合先の列の合計・平均・重複なしの件数は行ごとに数える (細かく集計した値からは出せない) のでメモリで集計する
-            var joinedRowMeasures = plan.Measures.Any(e => e.Column != null && e.Column.Alias != plan.MainAlias && e.Function is not ("min" or "max"));
+            var joinedRowMeasures = measures.Any(e => e.Column != null && e.Column.Alias != plan.MainAlias && e.Function is not (AggregateFunction.Min or AggregateFunction.Max));
             var useApply = plan.Definition.KeyColumns.Count == 1 && Fits(filter) && !joinedRowMeasures &&
-                           !(needMerge && mainMeasures.Any(e => e.Function is "avg" or "countdistinct"));
+                           !(needMerge && mainMeasures.Any(e => e.Function is AggregateFunction.Avg or AggregateFunction.CountDistinct));
 
             var members = new List<Member>();
             if (!isEmpty)
@@ -523,11 +546,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 //結合先 (結合元の値で読み、突き合わせる)
                 foreach (var join in NeededJoins(plan.Joins, plan.MainAlias, joinedColumns.Select(e => e.Alias)))
                 {
-                    var joined = await FileMakerDbAccessor.ReadJoinAsync(connection, join, members.Select(e => e.Rows.GetValueOrDefault(join.SourceAlias)).ToList());
+                    var joined = await FileMakerConnector.ReadJoinAsync(connection, join, members.Select(e => e.Rows.GetValueOrDefault(join.SourceAlias)).ToList());
                     for (var i = 0; i < members.Count; i++) members[i].Rows[join.Alias] = joined[i];
                 }
-                //行を選ぶ定義に合う行 (細かいグループ) だけ残す。細かいグループは突き合わせる列でも分けてあるので、グループの中で値の組は同じ
-                if (withinKeys != null && plan.Within!.On.Count != 0)
+                //行を選ぶ集計に合う行 (細かいグループ) だけ残す。細かいグループは突き合わせる列でも分けてあるので、グループの中で値の組は同じ
+                if (withinKeys != null && withinColumns.Count != 0)
                     members = members.Where(e => withinKeys.Contains(TupleKey(withinColumns.Select(c => ValueOf(e, c))))).ToList();
             }
 
@@ -542,7 +565,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 var index = new Dictionary<string, List<Member>>(StringComparer.Ordinal);
                 foreach (var member in members)
                 {
-                    var key = string.Join("\u0001", plan.Groups.Select(e => ValueOf(member, e) is { } value ? "v" + ODataTranslator.KeyText(value) : "\u0000"));
+                    var key = TupleKey(plan.Groups.Select(e => ValueOf(member, e)));
                     if (!index.TryGetValue(key, out var list))
                     {
                         list = new();
@@ -553,45 +576,78 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 }
             }
 
-            var useApplyValues = useApply;
-            var results = new List<Dictionary<string, object?>>();
+            var rowsOut = new List<ConnectorAggregateRow>();
             foreach (var group in groups)
             {
-                var measures = plan.Measures.ToDictionary(e => e, e => Compute(e, group, plan.MainAlias, useApplyValues));
-                if (!plan.Having.All(e => IsMatch(measures[e.Measure], e.Operator, e.Value))) continue;
-                var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+                var values = measures.ToDictionary(e => e, e => Compute(e, group, plan.MainAlias, useApply));
+                if (!plan.Having.All(e => IsMatch(values[plan.Measures[e.MeasureIndex]], e.Comparison, e.Value))) continue;
                 var first = group.FirstOrDefault();
-                foreach (var item in plan.Items)
+                rowsOut.Add(new ConnectorAggregateRow
                 {
-                    row[item.Alias] = item.Expression switch
-                    {
-                        AggregateColumn column => first == null ? null : ValueOf(first, column),
-                        AggregateNullFlag flag => (first == null ? null : ValueOf(first, flag.Column)) == null ? 1L : 0L,
-                        AggregateRank rank => Rank(rank, first == null ? null : ValueOf(first, rank.Column)),
-                        AggregateFunctionCall call => measures[call],
-                        _ => 1L,
-                    };
-                }
-                results.Add(row);
+                    GroupValues = plan.Groups.Select(e => first == null ? null : ValueOf(first, e)).ToArray(),
+                    GroupDisplayValues = displays.Select(e => e == null ? null : values[e]).ToArray(),
+                    MeasureValues = plan.Measures.Select(e => values[e]).ToArray(),
+                });
             }
 
-            if (plan.IsGroupCount) return CountResult(results.Count);
-
-            //並び (PostgreSQL と同じく空の値は昇順で後・降順で先)。同じ順位は元の順のまま
-            var ordered = results.Select((row, i) => (row, i)).ToList();
+            //並び (本体が渡した段を順に当てる。空の値は昇順で後・降順で先)。同じ順位は元の順のまま
+            var ordered = rowsOut.Select((row, i) => (row, i)).ToList();
             ordered.Sort((a, b) =>
             {
-                foreach (var (alias, descending) in plan.OrderBy)
+                foreach (var order in plan.OrderBy)
                 {
-                    var x = a.row.GetValueOrDefault(alias);
-                    var y = b.row.GetValueOrDefault(alias);
-                    var compare = x == null ? (y == null ? 0 : 1) : y == null ? -1 : CompareValues(x, y);
-                    if (compare != 0) return descending ? -compare : compare;
+                    var compare = CompareBy(order, a.row, b.row);
+                    if (compare != 0) return compare;
                 }
                 return a.i.CompareTo(b.i);
             });
-            return ordered.Skip(plan.Offset).Take(plan.Limit ?? int.MaxValue)
-                .Select(e => (IDictionary<string, object>)e.row.ToDictionary(x => x.Key, x => x.Value!)).ToList();
+            return new ConnectorAggregateResult
+            {
+                Rows = ordered.Take(plan.Limit ?? int.MaxValue).Select(e => e.row).ToList(),
+                TotalCount = checked((int)members.Sum(e => e.Count)),
+                GroupCount = rowsOut.Count,
+            };
+        }
+
+        //並びの 1 段での比較
+        static int CompareBy(ConnectorAggregateOrder order, ConnectorAggregateRow a, ConnectorAggregateRow b)
+        {
+            switch (order)
+            {
+                case ConnectorMeasureOrder e:
+                    return CompareNullsLast(a.MeasureValues[e.MeasureIndex], b.MeasureValues[e.MeasureIndex], e.IsDescending);
+                case ConnectorGroupValueOrder e:
+                    return CompareNullsLast(a.GroupValues[e.GroupIndex], b.GroupValues[e.GroupIndex], e.IsDescending);
+                case ConnectorGroupDisplayOrder e:
+                    return CompareNullsLast(a.GroupDisplayValues[e.GroupIndex], b.GroupDisplayValues[e.GroupIndex], e.IsDescending);
+                case ConnectorGroupEmptyLastOrder e:
+                    return (a.GroupValues[e.GroupIndex] == null).CompareTo(b.GroupValues[e.GroupIndex] == null);
+                case ConnectorGroupListOrder e:
+                    {
+                        var compare = Rank(e, a.GroupValues[e.GroupIndex]).CompareTo(Rank(e, b.GroupValues[e.GroupIndex]));
+                        return e.IsDescending ? -compare : compare;
+                    }
+                default:
+                    throw new InvalidOperationException();
+            }
+        }
+
+        static int CompareNullsLast(object? x, object? y, bool descending)
+        {
+            var compare = x == null ? (y == null ? 0 : 1) : y == null ? -1 : CompareValues(x, y);
+            return descending ? -compare : compare;
+        }
+
+        //候補の順 (候補に無い値・空の値は候補の数)
+        static int Rank(ConnectorGroupListOrder order, object? value)
+        {
+            if (value == null) return order.Values.Count;
+            var text = OData.KeyText(value);
+            for (var i = 0; i < order.Values.Count; i++)
+            {
+                if (OData.KeyText(order.Values[i]) == text) return i;
+            }
+            return order.Values.Count;
         }
 
         static string RootSourceColumn(ODataAggregate plan, string alias)
@@ -603,7 +659,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 
         //軸の値の組の突き合わせの文字 (空の値は空の値と一致する。値は KeyText で比べる = 軸でまとめるときと同じ)
         static string TupleKey(IEnumerable<object?> values)
-            => string.Join("\u0001", values.Select(e => e is { } value ? "v" + ODataTranslator.KeyText(value) : "\u0000"));
+            => string.Join("\u0001", values.Select(e => e is { } value ? "v" + OData.KeyText(value) : "\u0000"));
 
         static object? ValueOf(Member member, AggregateColumn column)
         {
@@ -613,8 +669,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         }
 
         /// <summary>
-        /// PostgreSQL の date_trunc と同じ丸め (結果は期間の開始の日時。日付の列は 0:00 の日時として丸める)。週は月曜始まり。
-        /// 時差と年度の月のずれは PostgreSQL の interval と同じく足し引きする (月の加減で日が無ければその月の末日)。
+        /// 日付を期間に丸める (結果は期間の開始の日時。日付の列は 0:00 の日時として丸める)。週は月曜始まり。
+        /// 時差は丸める前に足し、足した後の時刻のまま返す。年度の月のずれは、引いてから丸めて足し戻す (月の加減で日が無ければその月の末日)。
         /// </summary>
         internal static DateTime? Truncate(object? value, DateBucketSpec bucket)
         {
@@ -629,69 +685,58 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             c = c.AddMinutes(bucket.ShiftMinutes);
             switch (bucket.Unit)
             {
-                case "hour": return new DateTime(c.Year, c.Month, c.Day, c.Hour, 0, 0);
-                case "day": return c.Date;
-                case "week": return c.Date.AddDays(-(((int)c.DayOfWeek + 6) % 7));
-                case "month": return new DateTime(c.Year, c.Month, 1);
+                case DateBucket.Hour: return new DateTime(c.Year, c.Month, c.Day, c.Hour, 0, 0);
+                case DateBucket.Day: return c.Date;
+                case DateBucket.Week: return c.Date.AddDays(-(((int)c.DayOfWeek + 6) % 7));
+                case DateBucket.Month: return new DateTime(c.Year, c.Month, 1);
             }
             var s = c.AddMonths(-bucket.FiscalMonths);
-            var start = bucket.Unit == "quarter" ? new DateTime(s.Year, (s.Month - 1) / 3 * 3 + 1, 1) : new DateTime(s.Year, 1, 1);
+            var start = bucket.Unit == DateBucket.Quarter ? new DateTime(s.Year, (s.Month - 1) / 3 * 3 + 1, 1) : new DateTime(s.Year, 1, 1);
             return start.AddMonths(bucket.FiscalMonths);
         }
 
-        static long Rank(AggregateRank rank, object? value)
-        {
-            if (value == null) return rank.Else;
-            var text = ODataTranslator.KeyText(value);
-            foreach (var (code, order) in rank.Codes)
-            {
-                if (code == text) return order;
-            }
-            return rank.Else;
-        }
-
-        //SQL と同じ意味: 件数は行数、それ以外は空の値を除いて集計し、値が 1 つも無ければ null
-        static object? Compute(AggregateFunctionCall call, List<Member> members, string mainAlias, bool fromApply)
+        //件数は行数、それ以外は空の値を除いて集計し、値が 1 つも無ければ null
+        static object? Compute(AggregateValue call, List<Member> members, string mainAlias, bool fromApply)
         {
             if (call.Column == null) return members.Sum(e => e.Count);
             var direct = fromApply && call.Column.Alias == mainAlias;
-            if (direct && call.Function is "avg" or "countdistinct")
+            if (direct && call.Function is AggregateFunction.Avg or AggregateFunction.CountDistinct)
             {
                 //細かいグループと軸のグループが同じときだけ (まとめ直しが要るときはメモリで集計している)
-                if (members.Count == 0) return call.Function == "countdistinct" ? 0L : null;
+                if (members.Count == 0) return call.Function == AggregateFunction.CountDistinct ? 0L : null;
                 if (members.Count != 1) throw new InvalidOperationException();
                 return members[0].Measures![call];
             }
             var values = members.Select(e => direct ? e.Measures![call] : ValueOf(e, call.Column)).Where(e => e != null).Select(e => e!).ToList();
             switch (call.Function)
             {
-                case "countdistinct":
-                    return (long)values.Select(ODataTranslator.KeyText).Distinct(StringComparer.Ordinal).Count();
-                case "sum":
-                    return values.Count == 0 ? null : values.Sum(ODataTranslator.ToDecimal);
-                case "avg":
-                    return values.Count == 0 ? null : values.Sum(ODataTranslator.ToDecimal) / values.Count;
-                case "min":
+                case AggregateFunction.CountDistinct:
+                    return (long)values.Select(OData.KeyText).Distinct(StringComparer.Ordinal).Count();
+                case AggregateFunction.Sum:
+                    return values.Count == 0 ? null : values.Sum(OData.ToDecimal);
+                case AggregateFunction.Avg:
+                    return values.Count == 0 ? null : values.Sum(OData.ToDecimal) / values.Count;
+                case AggregateFunction.Min:
                     return values.Count == 0 ? null : values.Aggregate((a, b) => CompareValues(a, b) <= 0 ? a : b);
-                case "max":
+                case AggregateFunction.Max:
                     return values.Count == 0 ? null : values.Aggregate((a, b) => CompareValues(a, b) >= 0 ? a : b);
                 default:
                     throw new InvalidOperationException();
             }
         }
 
-        static bool IsMatch(object? value, string op, decimal right)
+        static bool IsMatch(object? value, ConnectorComparison comparison, decimal right)
         {
             if (value == null) return false;
-            var left = ODataTranslator.ToDecimal(value);
-            return op switch
+            var left = OData.ToDecimal(value);
+            return comparison switch
             {
-                "=" => left == right,
-                "<>" => left != right,
-                "<" => left < right,
-                "<=" => left <= right,
-                ">" => left > right,
-                ">=" => left >= right,
+                ConnectorComparison.Equal => left == right,
+                ConnectorComparison.NotEqual => left != right,
+                ConnectorComparison.LessThan => left < right,
+                ConnectorComparison.LessThanOrEqual => left <= right,
+                ConnectorComparison.GreaterThan => left > right,
+                ConnectorComparison.GreaterThanOrEqual => left >= right,
                 _ => throw new InvalidOperationException(),
             };
         }
@@ -699,37 +744,46 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         const string CountAlias = "clb_n";
         static string MeasureAlias(int index) => "clb_m" + index.ToString(CultureInfo.InvariantCulture);
 
+        static string ApplyFunction(AggregateFunction function) => function switch
+        {
+            AggregateFunction.Sum => "sum",
+            AggregateFunction.Avg => "average",
+            AggregateFunction.Min => "min",
+            AggregateFunction.Max => "max",
+            AggregateFunction.CountDistinct => "countdistinct",
+            _ => throw new InvalidOperationException(),
+        };
+
         /// <summary>
         /// $apply の文: [filter(条件)/]groupby((列,...),aggregate(キー with countdistinct as clb_n, 列 with sum as clb_m0, ...)) か、軸が無ければ aggregate(...)。
         /// </summary>
-        internal static string ApplyText(ODataAggregate plan, FilterNode? filter, List<string> fineColumns, List<AggregateFunctionCall> mainMeasures)
+        internal static string ApplyText(ODataAggregate plan, FilterNode? filter, List<string> fineColumns, List<AggregateValue> mainMeasures)
         {
-            var items = new List<string> { $"{ODataTranslator.Name(plan.Definition.KeyColumns[0])} with countdistinct as {CountAlias}" };
+            var items = new List<string> { $"{OData.Name(plan.Definition.KeyColumns[0])} with countdistinct as {CountAlias}" };
             for (var i = 0; i < mainMeasures.Count; i++)
             {
-                var function = mainMeasures[i].Function == "avg" ? "average" : mainMeasures[i].Function;
-                items.Add($"{ODataTranslator.Name(mainMeasures[i].Column!.Column)} with {function} as {MeasureAlias(i)}");
+                items.Add($"{OData.Name(mainMeasures[i].Column!.Column)} with {ApplyFunction(mainMeasures[i].Function)} as {MeasureAlias(i)}");
             }
             var aggregate = "aggregate(" + string.Join(",", items) + ")";
             var transformations = new List<string>();
-            if (filter != null) transformations.Add("filter(" + ODataTranslator.Render(filter, true) + ")");
-            transformations.Add(fineColumns.Count == 0 ? aggregate : "groupby((" + string.Join(",", fineColumns.Select(ODataTranslator.Name)) + ")," + aggregate + ")");
+            if (filter != null) transformations.Add("filter(" + OData.Render(filter, true) + ")");
+            transformations.Add(fineColumns.Count == 0 ? aggregate : "groupby((" + string.Join(",", fineColumns.Select(OData.Name)) + ")," + aggregate + ")");
             return string.Join("/", transformations);
         }
 
         static async Task<List<Member>> ReadApplyAsync(FileMakerConnection connection, ODataAggregate plan, FilterNode? filter, List<string> fineColumns,
-            List<AggregateFunctionCall> mainMeasures, int maxRows)
+            List<AggregateValue> mainMeasures, int maxRows)
         {
-            var url = connection.TableUrl(plan.Table) + ODataTranslator.ToQueryString(new() { ("$apply", ApplyText(plan, filter, fineColumns, mainMeasures)) });
+            var url = connection.TableUrl(plan.Table) + OData.ToQueryString(new() { ("$apply", ApplyText(plan, filter, fineColumns, mainMeasures)) });
             var members = new List<Member>();
-            foreach (var element in await FileMakerDbAccessor.ReadRowsAsync(connection, url, null, maxRows))
+            foreach (var element in await FileMakerConnector.ReadRowsAsync(connection, url, null, maxRows))
             {
                 var member = new Member { Measures = new() };
                 var row = new Dictionary<string, object?>(StringComparer.Ordinal);
                 foreach (var name in fineColumns)
                 {
                     var column = plan.Definition.FindColumn(name)!;
-                    row[name] = element.TryGetProperty(name, out var value) ? FileMakerDbAccessor.ConvertResult(plan.Table, column, value) : null;
+                    row[name] = element.TryGetProperty(name, out var value) ? FileMakerConnector.ConvertResult(plan.Table, column, value) : null;
                 }
                 member.Rows[plan.MainAlias] = row;
                 member.Count = (long)(ReadNumber(element, CountAlias) ?? 0m);
@@ -742,10 +796,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                         continue;
                     }
                     //最小・最大は列の種類の値 (日付・文字など)、それ以外は数値
-                    member.Measures[measure] = measure.Function is "min" or "max"
-                        ? FileMakerDbAccessor.ConvertResult(plan.Table, plan.Definition.FindColumn(measure.Column!.Column)!, value)
+                    member.Measures[measure] = measure.Function is AggregateFunction.Min or AggregateFunction.Max
+                        ? FileMakerConnector.ConvertResult(plan.Table, plan.Definition.FindColumn(measure.Column!.Column)!, value)
                         : ReadNumber(element, MeasureAlias(i));
-                    if (measure.Function == "countdistinct" && member.Measures[measure] is decimal d) member.Measures[measure] = (long)d;
+                    if (measure.Function == AggregateFunction.CountDistinct && member.Measures[measure] is decimal d) member.Measures[measure] = (long)d;
                 }
                 //軸なしの集計で行が 0 件のとき、件数 0 の 1 行が返るかもしれない (グループとしては数えない)
                 if (fineColumns.Count == 0 && member.Count == 0) continue;

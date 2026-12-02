@@ -43,7 +43,7 @@ dotnet run --project Source/FileMaker.Mock -- --urls http://localhost:5090 --dat
 ```json
 {
   "Name": "FileMaker",
-  "DataSourceType": "PostgreSQL",
+  "DataSourceType": "Connector",
   "ConnectionString": "Provider=FileMaker;Host=http://localhost:5082;Database=Sales;User=mock_user;Password=mock-password"
 }
 ```
