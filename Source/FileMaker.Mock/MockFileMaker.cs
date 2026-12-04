@@ -22,6 +22,7 @@ namespace FileMaker.Mock
         readonly Dictionary<MockTable, long> _lastSerial = new();
         readonly List<MockRecordedRequest> _requests = new();
         readonly List<Fault> _faults = new();
+        readonly HashSet<(MockTable Table, long RowId)> _locked = new();
 
         static readonly JsonWriterOptions WriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -185,6 +186,27 @@ namespace FileMaker.Mock
 
         static MockWriteException RequiredError(MockField field) => new("509", $"Field '{field.Name}' requires a valid value.");
 
+        /// <summary>型の合わない値・必須の列を更新で空にしたとき (実物 26.0.3 は 400 / 8309。作成で必須の列が無いときは 509)。</summary>
+        static MockWriteException IncompatibleTypes() => new("8309", "Incompatible types in assignment.");
+
+        /// <summary>ほかの利用者が編集中 (ロック中) の行への書き込み (実物 26.0.3 は 400 / 301)。</summary>
+        static MockWriteException LockedError() => new("301", "(301): Record is locked by another user");
+
+        /// <summary>入力値の制限: 最大文字数 (実物 26.0.3 は 400 / 511)・値一覧のメンバー (400 / 506。値は大文字小文字も区別して比べる)。</summary>
+        void CheckValidations(MockTable table, IEnumerable<(MockField Field, object? Value)> values)
+        {
+            foreach (var (field, value) in values)
+            {
+                if (value == null) continue;
+                var text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
+                if (field.MaxLength is { } max && text.Length > max) throw new MockWriteException("511", $"Value in field '{field.Name}' exceeds the maximum number of allowed characters.");
+                if (!field.MemberOfValueList) continue;
+                var list = ValueLists.FirstOrDefault(e => e.Name == field.ValueList);
+                if (list == null) continue;
+                if (!list.Values.Any(e => e.Value == text)) throw new MockWriteException("506", $"Value in field '{field.Name}' is not from the value list '{list.Name}'.");
+            }
+        }
+
         /// <summary>行を足す。主キーの自動入力・必須・一意を確かめる。戻り値は ROWID。</summary>
         long InsertCore(MockTable table, List<(MockField Field, object? Value)> values)
         {
@@ -209,6 +231,7 @@ namespace FileMaker.Mock
             }
             var missing = table.Fields.FirstOrDefault(f => f.Required && map.GetValueOrDefault(f) == null);
             if (missing != null) throw RequiredError(missing);
+            CheckValidations(table, map.Select(e => (e.Key, e.Value)));
 
             using var command = _db.CreateCommand();
             var given = map.Where(e => e.Value != null).ToList();
@@ -236,8 +259,10 @@ namespace FileMaker.Mock
         /// <summary>行を更新する (送られたフィールドだけ)。</summary>
         void UpdateCore(MockTable table, long rowId, List<(MockField Field, object? Value)> values)
         {
-            var required = values.FirstOrDefault(e => e.Field.Required && e.Value == null);
-            if (required.Field != null) throw RequiredError(required.Field);
+            if (IsLocked(table, rowId)) throw LockedError();
+            //必須の列を更新で空 (null・"") にすると、実物 26.0.3 は 509 でなく 8309 (型の合わない値と同じ文言)
+            if (values.Any(e => e.Field.Required && e.Value == null)) throw IncompatibleTypes();
+            CheckValidations(table, values);
             if (values.Count == 0) return;
             using var command = _db.CreateCommand();
             command.CommandText = $"update {MockODataQuery.Quote(table.Name)} set {string.Join(", ", values.Select((e, i) => $"{MockODataQuery.Quote(e.Field.Column)} = @v{i}"))}, " +
@@ -370,6 +395,33 @@ namespace FileMaker.Mock
             }
         }
 
+        /// <summary>
+        /// 主キー (主キーの無い表は ROWID) の行を、ほかの利用者が編集中 (ロック中) にする。ロック中の行への更新 (条件なし・条件つき)・削除は 400 / 301、
+        /// 読み出しは通る (実物 26.0.3 で FileMaker のスクリプトが行を開いたまま待つ間に確かめた形)。無い行なら ArgumentException。
+        /// </summary>
+        public void LockRow(string table, object key)
+        {
+            var (t, rowId) = FindRowForTest(table, key);
+            lock (_lock) _locked.Add((t, rowId));
+        }
+
+        /// <summary><see cref="LockRow"/> を解く。</summary>
+        public void UnlockRow(string table, object key)
+        {
+            var (t, rowId) = FindRowForTest(table, key);
+            lock (_lock) _locked.Remove((t, rowId));
+        }
+
+        (MockTable Table, long RowId) FindRowForTest(string table, object key)
+        {
+            var t = GetTable(table);
+            var value = MockValues.FromClr(t.Key, key, out var error);
+            if (error != null || value == null) throw new ArgumentException(error ?? "The key must not be null.", nameof(key));
+            lock (_lock) return (t, FindRowId(t, value) ?? throw new ArgumentException($"The row {table}({key}) does not exist.", nameof(key)));
+        }
+
+        bool IsLocked(MockTable table, long rowId) => _locked.Contains((table, rowId));
+
         /// <summary>表の行を全部消す。</summary>
         public void ClearRows(string table)
         {
@@ -410,6 +462,7 @@ namespace FileMaker.Mock
                     Prefer = request.Prefer,
                     IfMatch = request.IfMatch,
                     Accept = request.Accept,
+                    ContentType = request.ContentType,
                 });
             }
         }
@@ -531,9 +584,10 @@ namespace FileMaker.Mock
             if (MaxUrlBytes < Encoding.UTF8.GetByteCount(request.PathAndQuery)) return UriTooLong();
 
             var account = Authenticate(request.Authorization);
-            if (account == null)
+            if (account == null || account.Inactive)
             {
-                var unauthorized = Error(401, "212", "(212): Invalid account/password");
+                //無効にしたアカウントは正しいパスワードでも 401 / 210 (実物 26.0.3)
+                var unauthorized = account == null ? Error(401, "212", "(212): Invalid account/password") : Error(401, "210", "(210): User account is inactive");
                 unauthorized.Headers["WWW-Authenticate"] = "Basic realm=\"FileMaker\"";
                 return unauthorized;
             }
@@ -700,7 +754,8 @@ namespace FileMaker.Mock
         }
 
         /// <summary>
-        /// GET {表}(キー)/{フィールド}/$value。オブジェクトフィールドの中身を、保存した種類の Content-Type で返す (Content-Disposition は付けない。資料に無い)。
+        /// GET {表}(キー)/{フィールド}/$value。オブジェクトフィールドの中身を、保存した種類の Content-Type で返す。
+        /// Content-Disposition は実物 26.0.3 と同じ attachment; filename="名前" で、名前は UTF-8 のバイトをそのまま入れる (RFC 5987 の filename* は付けない)。
         /// 空のフィールドは 204 (OData v4 の $value で値が null のとき)。Accept が application/octet-stream だけなら、中身でなくファイル名を text/plain で返す (第三者の資料の報告)。
         /// オブジェクトでないフィールドは 400。
         /// </summary>
@@ -723,8 +778,17 @@ namespace FileMaker.Mock
             var accept = (request.Accept ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(e => e.Split(';')[0].Trim()).ToList();
             if (accept.Count != 0 && accept.All(e => string.Equals(e, "application/octet-stream", StringComparison.OrdinalIgnoreCase)))
                 return new MockResponse { Status = 200, Body = container.Name, ContentType = "text/plain" };
-            return new MockResponse { Status = 200, BodyBytes = container.Content, ContentType = container.ContentType };
+            var response = new MockResponse { Status = 200, BodyBytes = container.Content, ContentType = container.ContentType };
+            response.Headers["Content-Disposition"] = $"attachment; filename=\"{RawUtf8Header(container.Name)}\"";
+            return response;
         }
+
+        /// <summary>
+        /// ヘッダーの値に UTF-8 のバイトをそのまま入れるための文字 (UTF-8 の 1 バイトを 1 文字 (Latin-1) に写す)。
+        /// TestServer はこの文字をそのまま HttpClient に渡し、Kestrel は Program.cs の ResponseHeaderEncodingSelector (Latin-1) で 1 文字 1 バイトに書く。
+        /// どちらもクライアントから見て実物と同じバイト列 (= .NET の HttpClient が Latin-1 で読んだ文字) になる。
+        /// </summary>
+        internal static string RawUtf8Header(string value) => Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(value));
 
         /// <summary>$ で始まるクエリを取り出す。allowed 以外・2 回目は 400。$ で始まらないものは無視する。</summary>
         static Dictionary<string, string> GetOptions(MockRequest request, params string[] allowed)
@@ -841,6 +905,34 @@ namespace FileMaker.Mock
                     WriteAnnotation(w, edm, "com.filemaker.odata.RowVersion", "String", MockField.RowModIdName);
                     w.WriteEndElement();
                 }
+                //値一覧 (実物 26.0.3 の形: <EnumType Name="値一覧の名前"><Member Name="値"/>...</EnumType>。表示名は出ない)
+                foreach (var list in ValueLists)
+                {
+                    w.WriteStartElement("EnumType", edm);
+                    w.WriteAttributeString("Name", list.Name);
+                    foreach (var value in list.Values.Select(e => e.Value))
+                    {
+                        w.WriteStartElement("Member", edm);
+                        w.WriteAttributeString("Name", value);
+                        w.WriteEndElement();
+                    }
+                    w.WriteEndElement();
+                }
+                //スクリプト (実物 26.0.3 の形: <Action Name="Script.名前"> + 注釈 com.filemaker.odata.ScriptID = "FMSID:n"。EntityContainer に ActionImport)
+                for (var s = 0; s < Scripts.Count; s++)
+                {
+                    w.WriteStartElement("Action", edm);
+                    w.WriteAttributeString("Name", ScriptPrefix + Scripts[s].Name);
+                    w.WriteStartElement("Parameter", edm);
+                    w.WriteAttributeString("Name", "scriptParameterValue");
+                    w.WriteAttributeString("Type", "Edm.String");
+                    w.WriteEndElement();
+                    w.WriteStartElement("ReturnType", edm);
+                    w.WriteAttributeString("Type", "Edm.String");
+                    w.WriteEndElement();
+                    WriteAnnotation(w, edm, "com.filemaker.odata.ScriptID", "String", ScriptId(s));
+                    w.WriteEndElement();
+                }
                 w.WriteStartElement("EntityContainer", edm);
                 w.WriteAttributeString("Name", Database + ".fmp12");
                 foreach (var table in _tables)
@@ -849,6 +941,13 @@ namespace FileMaker.Mock
                     w.WriteAttributeString("Name", table.Name);
                     w.WriteAttributeString("EntityType", $"{MetadataNamespace}.{table.Name}_");
                     WriteAnnotation(w, edm, "Org.OData.Core.V1.ResourcePath", "String", table.Name);
+                    w.WriteEndElement();
+                }
+                foreach (var script in Scripts)
+                {
+                    w.WriteStartElement("ActionImport", edm);
+                    w.WriteAttributeString("Name", ScriptPrefix + script.Name);
+                    w.WriteAttributeString("Action", $"{MetadataNamespace}.{ScriptPrefix}{script.Name} ");
                     w.WriteEndElement();
                 }
                 w.WriteEndElement();
@@ -891,7 +990,7 @@ namespace FileMaker.Mock
         MockResponse QueryRows(MockTable table, MockRequest request)
         {
             if (request.Query.Any(e => e.Key == "$apply")) return ApplyRows(table, request);
-            var options = GetOptions(request, "$filter", "$select", "$orderby", "$top", "$skip", "$count");
+            var options = GetOptions(request, "$filter", "$select", "$orderby", "$top", "$skip", "$count", "$skiptoken");
             var fields = ResolveSelect(table, options);
             MockFilterNode? filter = null;
             if (options.TryGetValue("$filter", out var filterText)) filter = MockODataQuery.ParseFilter(filterText);
@@ -901,7 +1000,8 @@ namespace FileMaker.Mock
                 foreach (var (name, descending) in MockODataQuery.ParseOrderBy(orderText)) orderBy.Add((MockODataQuery.ResolveField(table, name), descending));
             }
             var top = ReadCount(options, "$top");
-            var skip = ReadCount(options, "$skip") ?? 0;
+            //続きのリンクの $skiptoken は読み飛ばす行の数 (このモックの形。実物の $skiptoken の中身は確かめていない)
+            var skip = (ReadCount(options, "$skip") ?? 0) + (ReadCount(options, "$skiptoken") ?? 0);
             var withCount = false;
             if (options.TryGetValue("$count", out var countText))
             {
@@ -935,12 +1035,13 @@ namespace FileMaker.Mock
             var hasMore = rows.Count > limit && (top == null || top.Value > limit);
             if (rows.Count > limit) rows.RemoveRange(limit, rows.Count - limit);
 
+            //続き (実物 26.0.3: 1 回の応答は 10,000 行まで・続きは短い名前の @nextLink で、$skiptoken を付けた URL)
             string? nextLink = null;
             if (hasMore)
             {
-                var query = request.Query.Where(e => e.Key != "$skip" && e.Key != "$top").ToList();
-                query.Add(new("$skip", (skip + limit).ToString(CultureInfo.InvariantCulture)));
+                var query = request.Query.Where(e => e.Key is not ("$skip" or "$top" or "$skiptoken")).ToList();
                 if (top != null) query.Add(new("$top", (top.Value - limit).ToString(CultureInfo.InvariantCulture)));
+                query.Add(new("$skiptoken", (skip + limit).ToString(CultureInfo.InvariantCulture)));
                 nextLink = $"{DatabaseUrl(request)}/{Uri.EscapeDataString(table.Name)}?" +
                     string.Join("&", query.Select(e => EscapeQueryName(e.Key) + "=" + EscapeQueryValue(e.Value)));
             }
@@ -949,7 +1050,8 @@ namespace FileMaker.Mock
             {
                 w.WriteStartObject();
                 w.WriteString("@odata.context", ContextUrl(request, table, options, false));
-                if (count != null) w.WriteNumber("@odata.count", count.Value);
+                //実物 26.0.3 は短い名前 (@count)
+                if (count != null) w.WriteNumber("@count", count.Value);
                 w.WriteStartArray("value");
                 foreach (var row in rows)
                 {
@@ -958,20 +1060,21 @@ namespace FileMaker.Mock
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();
-                if (nextLink != null) w.WriteString("@odata.nextLink", nextLink);
+                if (nextLink != null) w.WriteString("@nextLink", nextLink);
                 w.WriteEndObject();
             });
         }
 
         /// <summary>
-        /// GET {表}?[$filter=...&amp;]$apply=groupby((...),aggregate(...)) / aggregate(...)。コネクターが送る形だけ ($filter のほかの $ オプションと一緒は 400)。
-        /// 実物 26.0.3 と同じく、$filter は集計の前に当て、$apply の filter(...) の変換は 400 / -1002。
+        /// GET {表}?[$filter=...&amp;]$apply=groupby((...),aggregate(...)) / aggregate(...)[&amp;$orderby=...&amp;$top=N&amp;$skip=M]。コネクターが送る形だけ (ほかの $ オプションと一緒は 400)。
+        /// 実物 26.0.3 と同じく、$filter は集計の前に当て、$apply の filter(...) の変換は 400 / -1002。$orderby (軸の名前か別名) / $top / $skip は集計の結果に当てる。
         /// 応答は {"value":[{軸のフィールド..., "別名@type": 型, 別名: 値}]}。集計値は数値 (型の注釈は Edm.Decimal)、最小・最大はフィールドの型 (注釈もフィールドの型)。
-        /// 行が無いとき、軸なしは 1 行 (重なりなしの件数 0・ほかは null)、軸ありは 0 行 (実物 26.0.3 と同じ)。ページに分けない。
+        /// 行が無いとき、軸なしは 1 行 (重なりなしの件数 0・ほかは null)、軸ありは 0 行 (実物 26.0.3 と同じ)。
+        /// 1 回の応答は <see cref="ApplyMaxRows"/> 組まで。超える分は黙って切り、続きのリンクを付けない (実物 26.0.3 と同じ)。
         /// </summary>
         MockResponse ApplyRows(MockTable table, MockRequest request)
         {
-            var options = GetOptions(request, "$apply", "$filter");
+            var options = GetOptions(request, "$apply", "$filter", "$orderby", "$top", "$skip");
             var apply = MockODataQuery.ParseApply(options["$apply"]);
             MockFilterNode? filter = null;
             if (options.TryGetValue("$filter", out var filterText)) filter = MockODataQuery.ParseFilter(filterText);
@@ -984,6 +1087,22 @@ namespace FileMaker.Mock
                 if (item.Function is "sum" or "average" && !(item.Field.IsSystem || item.Field.Type == MockFieldType.Number))
                     throw MockODataException.Syntax($"{item.Function} is supported only for number fields ('{item.Field.Name}' is {item.Field.EdmType}).");
             }
+            //並び: 軸の名前か別名。同じ組は軸の並びで (毎回同じ順になるように)
+            var order = new List<string>();
+            if (options.TryGetValue("$orderby", out var orderText))
+            {
+                foreach (var (name, descending) in MockODataQuery.ParseOrderBy(orderText))
+                {
+                    var g = groups.FindIndex(e => e.Name == name);
+                    var a = items.FindIndex(e => e.Alias == name);
+                    if (g < 0 && a < 0) throw MockODataException.FieldNotFound(name);
+                    order.Add("c" + (g >= 0 ? g : groups.Count + a).ToString(CultureInfo.InvariantCulture) + (descending ? " desc" : string.Empty));
+                }
+            }
+            order.AddRange(groups.Select((_, i) => "c" + i.ToString(CultureInfo.InvariantCulture)));
+            var top = ReadCount(options, "$top");
+            var skip = ReadCount(options, "$skip") ?? 0;
+            var limit = Math.Min(top ?? int.MaxValue, ApplyMaxRows);
             List<object?[]> rows;
             lock (_lock)
             {
@@ -1002,7 +1121,9 @@ namespace FileMaker.Mock
                     };
                 }));
                 var groupBy = groups.Count == 0 ? string.Empty : " group by " + string.Join(", ", groups.Select(e => MockODataQuery.Quote(e.Column)));
-                command.CommandText = $"select {string.Join(", ", select)} from {MockODataQuery.Quote(table.Name)}{where}{groupBy}";
+                var orderBy = order.Count == 0 ? string.Empty : " order by " + string.Join(", ", order);
+                command.CommandText = $"select {string.Join(", ", select.Select((e, i) => e + " as c" + i.ToString(CultureInfo.InvariantCulture)))} " +
+                    $"from {MockODataQuery.Quote(table.Name)}{where}{groupBy}{orderBy} limit {limit.ToString(CultureInfo.InvariantCulture)} offset {skip.ToString(CultureInfo.InvariantCulture)}";
                 rows = ReadRows(command, groups.Count + items.Count);
             }
             return Json(200, w =>
@@ -1034,6 +1155,9 @@ namespace FileMaker.Mock
                 w.WriteEndObject();
             });
         }
+
+        /// <summary>$apply の 1 回の応答の組の数の上限 (実物 26.0.3 は 10,000 組で黙って切り、続きのリンクを付けない)。</summary>
+        public const int ApplyMaxRows = 10000;
 
         /// <summary>GET {表}/$count?$filter=... 応答は text/plain の数字。</summary>
         MockResponse CountRows(MockTable table, MockRequest request)
@@ -1117,12 +1241,14 @@ namespace FileMaker.Mock
         /// <summary>
         /// 本文 (JSON のオブジェクト) → 書くフィールドと値。@ で始まるキー (注釈) は無視する。
         /// オブジェクトフィールドは Base64 の文字と、注釈 "フィールド@com.filemaker.odata.Filename" / "...ContentType" (Claris の OData のガイド「Create a record with a file in a container field」)。
-        /// ファイル名が無ければ "Untitled.png"・種類が無ければ中身の先頭から推し量る (第三者の資料)。null は空にする。"" と読めない Base64 は 400。
-        /// フィールド@ のほかの注釈・オブジェクトフィールドでないフィールドの注釈・値の無い注釈は 400。
+        /// 実物 26.0.3 で確かめた形: ファイル名の %XX は戻す (%20 → 空白・%25 → %・%27 → '・UTF-8 のバイト列は文字。正しくない % はそのまま)・
+        /// 生の / は最後の / より後ろだけを名前にする (a/b.txt → b.txt)・戻した後の " は _・/ (%2F) は -・\ は _ にする・生の ' があると 400 / 8310。ファイル名が無ければ "Untitled.txt" (テキスト) / "Untitled.png" (ほか)。
+        /// 種類の注釈が無ければ中身の先頭から推し量り、画像 (PNG・JPEG・GIF・TIFF)・PDF でなければ、Base64 の文字そのものを text/plain の中身として保存する (名前も Base64 の文字)。
+        /// null は空にする。"" と読めない Base64 は 400。フィールド@ のほかの注釈・オブジェクトフィールドでないフィールドの注釈・値の無い注釈は 400。
         /// </summary>
-        static List<(MockField Field, object? Value)> ReadBody(MockTable table, string? body)
+        static List<(MockField Field, object? Value)> ReadBody(MockTable table, MockRequest request)
         {
-            var (values, annotations) = ReadBodyCore(table, body);
+            var (values, annotations) = ReadBodyCore(table, request.Body, IsIeee754Compatible(request.ContentType));
             foreach (var (fieldName, annotation) in annotations.Keys)
             {
                 var field = table.FindField(fieldName) ?? throw new MockWriteException("102", $"The field '{fieldName}' does not exist in table '{table.Name}'.");
@@ -1144,14 +1270,60 @@ namespace FileMaker.Mock
                     throw new MockWriteException("960", $"The value of container field '{field.Name}' is not valid Base64.");
                 }
                 if (content.Length == 0) throw new MockWriteException("960", $"The value of container field '{field.Name}' is empty.");
-                var name = annotations.GetValueOrDefault((field.Name, FilenameAnnotation)) ?? "Untitled.png";
-                var contentType = annotations.GetValueOrDefault((field.Name, ContentTypeAnnotation)) ?? MockValues.SniffContentType(content);
+                var name = annotations.GetValueOrDefault((field.Name, FilenameAnnotation));
+                if (name != null)
+                {
+                    //生の ' は断る (%27 なら ' として保存される)。生の / はパスの区切りとして最後の / より後ろだけを名前にする。
+                    //%XX は 1 回だけ戻し (正しくない % (%ZZ・末尾の %) はそのまま)、戻した後の " / \ は _、/ (%2F) は - にする
+                    if (name.Contains('\'')) throw new MockWriteException("8310", "An internal data formatting error occurred (1)");
+                    name = Uri.UnescapeDataString(name[(name.LastIndexOf('/') + 1)..]).Replace('"', '_').Replace('/', '-').Replace('\\', '_');
+                }
+                var contentType = annotations.GetValueOrDefault((field.Name, ContentTypeAnnotation));
+                if (contentType == null)
+                {
+                    contentType = MockValues.SniffContentType(content);
+                    if (contentType == "application/octet-stream")
+                    {
+                        //実物 26.0.3: 種類を推し量れない中身は、Base64 の文字をそのまま text/plain のテキストとして保存し、名前も Base64 の文字になる
+                        var text = (string)value;
+                        values[i] = (field, MockValues.StoreContainer(text, "text/plain; charset=utf-8", Encoding.ASCII.GetBytes(text)));
+                        continue;
+                    }
+                }
+                //実物 26.0.3: 種類を application/octet-stream と指定しても、名前が .txt なら text/plain で保存する (.bin などは指定のまま)
+                if (contentType == "application/octet-stream" && name != null && name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)) contentType = "text/plain; charset=utf-8";
+                name ??= contentType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) ? "Untitled.txt" : "Untitled.png";
                 values[i] = (field, MockValues.StoreContainer(name, contentType, content));
             }
             return values;
         }
 
-        static (List<(MockField Field, object? Value)> Values, Dictionary<(string Field, string Annotation), string> Annotations) ReadBodyCore(MockTable table, string? body)
+        /// <summary>本文の Content-Type に IEEE754Compatible=true があるか (あれば数字の列に文字の数を受け付ける)。</summary>
+        static bool IsIeee754Compatible(string? contentType)
+            => contentType != null && contentType.Split(';').Skip(1).Select(e => e.Split('=', 2)).Any(e =>
+                e.Length == 2 && e[0].Trim().Equals("IEEE754Compatible", StringComparison.OrdinalIgnoreCase) && e[1].Trim().Trim('"').Equals("true", StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// 数字の列の値 (実物 26.0.3 で確かめた形): JSON の数は、整数ならそのまま・整数でなければ有効数字 6 桁に丸めて保存する (C の %g。1234567.5 → 1234570)。
+        /// 文字の数は IEEE754Compatible=true のときだけ受け付けて桁を落とさない。それ以外の文字 (数に読めても・読めなくても)・真偽などは 400 / 8309。
+        /// </summary>
+        static object? ReadNumber(JsonElement value, bool ieee754)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.Null:
+                    return null;
+                case JsonValueKind.Number when value.TryGetDecimal(out var number):
+                    return MockValues.NormalizeNumber(number == decimal.Truncate(number) ? number : MockValues.RoundToSignificantDigits(number, 6));
+                case JsonValueKind.String when ieee754:
+                    if (decimal.TryParse(value.GetString(), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent, CultureInfo.InvariantCulture, out var text))
+                        return MockValues.NormalizeNumber(text);
+                    break;
+            }
+            throw IncompatibleTypes();
+        }
+
+        static (List<(MockField Field, object? Value)> Values, Dictionary<(string Field, string Annotation), string> Annotations) ReadBodyCore(MockTable table, string? body, bool ieee754)
         {
             JsonDocument document;
             try
@@ -1189,6 +1361,11 @@ namespace FileMaker.Mock
                         else throw new MockWriteException("960", $"The value of container field '{field.Name}' must be a Base64 string or null.");
                         continue;
                     }
+                    if (field.Type == MockFieldType.Number)
+                    {
+                        values.Add((field, ReadNumber(property.Value, ieee754)));
+                        continue;
+                    }
                     var value = MockValues.FromJson(field, property.Value, out var error);
                     if (error != null) throw new MockWriteException(MockValues.TypeErrorCode(field.Type), error);
                     values.Add((field, value));
@@ -1214,7 +1391,7 @@ namespace FileMaker.Mock
         MockResponse Create(MockTable table, MockRequest request)
         {
             GetOptions(request);
-            var values = ReadBody(table, request.Body);
+            var values = ReadBody(table, request);
             var fields = table.DefaultOutputFields();
             object?[] row;
             object? key;
@@ -1258,7 +1435,7 @@ namespace FileMaker.Mock
             GetOptions(request);
             if (request.IfMatch != null && request.IfMatch.Trim() != "*") return Error(400, "960", $"This mock supports only If-Match: * ('{request.IfMatch}').");
             var value = KeyValue(keyField, key);
-            var values = ReadBody(table, request.Body);
+            var values = ReadBody(table, request);
             var fields = table.DefaultOutputFields();
             object?[] row;
             long? rowId;
@@ -1306,6 +1483,7 @@ namespace FileMaker.Mock
                 var rowId = FindRowId(table, keyField, value);
                 //実物 26.0.3: 無いキーの DELETE は 404 + -1023
                 if (rowId == null) return Error(404, "-1023", "Specified record to be deleted not found");
+                if (IsLocked(table, rowId.Value)) throw LockedError();
                 using var command = _db.CreateCommand();
                 command.CommandText = $"delete from {MockODataQuery.Quote(table.Name)} where {MockField.RowIdColumn} = @rowid";
                 command.Parameters.AddWithValue("@rowid", rowId.Value);
@@ -1330,23 +1508,42 @@ namespace FileMaker.Mock
 
         /// <summary>
         /// PATCH {表}?$filter=...。合う行を全部更新する。実物 26.0.3 と同じく 200 + ヘッダー fmodata.affected_rows (0 件でも 200・行は作らない)。
-        /// ETag は返さず、If-Match は見ない (実物は版を書いても無視する)。本文は返さない (実物の本文は {"@context": ..., "value": []} で、コネクターは読まない)。
+        /// 本文は {"@context": ..., "value": [更新後の行 ...]}。入れるのは、更新した行のうち更新後も $filter に合う行だけ
+        /// (実物 26.0.3: 更新しないフィールドの条件では更新した行が返り、更新したフィールドの条件では affected_rows が 1 でも空だった。合う行が無ければ空。コネクターは読まない)。
+        /// ETag は返さず、If-Match は見ない (実物は版を書いても無視する)。合う行にロック中の行があれば、どの行も書かずに 400 / 301。
         /// 途中の行で失敗したときに前の行が戻るか (原子性) は実物で確かめていない (モックは戻さない)。
         /// </summary>
         MockResponse UpdateWhere(MockTable table, MockRequest request)
         {
             var options = GetOptions(request, "$filter");
             var filter = MockODataQuery.ParseFilter(options["$filter"]);
-            var values = ReadBody(table, request.Body);
-            int count;
+            var values = ReadBody(table, request);
+            var fields = table.DefaultOutputFields();
+            var rows = new List<object?[]>();
+            var count = 0;
             lock (_lock)
             {
                 var rowIds = FindRowIds(table, filter);
+                if (rowIds.Any(e => IsLocked(table, e))) throw LockedError();
                 foreach (var rowId in rowIds) UpdateCore(table, rowId, values);
+                var stillMatching = FindRowIds(table, filter).ToHashSet();
+                rows.AddRange(rowIds.Where(stillMatching.Contains).Select(e => ReadRow(table, e, fields)!));
                 count = rowIds.Count;
             }
-            var response = new MockResponse { Status = 200 };
-            response.Headers["OData-Version"] = "4.0";
+            var response = Json(200, w =>
+            {
+                w.WriteStartObject();
+                w.WriteString("@context", $"{DatabaseUrl(request)}/$metadata#{table.Name}");
+                w.WriteStartArray("value");
+                foreach (var row in rows)
+                {
+                    w.WriteStartObject();
+                    WriteRow(w, fields, row);
+                    w.WriteEndObject();
+                }
+                w.WriteEndArray();
+                w.WriteEndObject();
+            });
             return AfterWrite(request, WithAffectedRows(response, count));
         }
 
@@ -1359,6 +1556,7 @@ namespace FileMaker.Mock
             lock (_lock)
             {
                 var rowIds = FindRowIds(table, filter);
+                if (rowIds.Any(e => IsLocked(table, e))) throw LockedError();
                 foreach (var rowId in rowIds)
                 {
                     using var command = _db.CreateCommand();

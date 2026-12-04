@@ -133,7 +133,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             Assert.That(inactive, Is.EqualTo(ByIdDesc(Customers.Where(e => e.Number("IsActive") == 0m), "CustomerID")));
             Assert.That(active, Has.Count.EqualTo(16));
-            Assert.That(_h.ListRequests("Customers")[0].Query["$filter"], Is.EqualTo("IsActive eq 0"));
+            Assert.That(_h.ListRequests("Customers")[0].Query["$filter"], Is.EqualTo("\"IsActive\" eq 0"));
         }
 
         [Test]
@@ -194,7 +194,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             Assert.That(ids, Is.EquivalentTo(_h.Rows("OrderLines").Where(e => e.Number("OrderID") == 1004m).Select(e => e.Text("LineID"))));
             Assert.That(inIds, Is.EquivalentTo(_h.Rows("OrderLines").Where(e => e.Number("OrderID") is 1001m or 1013m).Select(e => e.Text("LineID"))));
-            Assert.That(_h.ListRequests("OrderLines")[0].Query["$filter"], Is.EqualTo("OrderID eq 1004"));
+            Assert.That(_h.ListRequests("OrderLines")[0].Query["$filter"], Is.EqualTo("\"OrderID\" eq 1004"));
         }
 
         [Test]
@@ -430,7 +430,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(pages.SelectMany(e => e), Is.EqualTo(expected));
             //並びの最後にキーを足し、$top / $skip で読む
             var last = _h.ListRequests("Customers").Last();
-            Assert.That(last.Query["$orderby"], Is.EqualTo("\"会社名\",CustomerID"));
+            Assert.That(last.Query["$orderby"], Is.EqualTo("\"会社名\",\"CustomerID\""));
             Assert.That((last.Query["$top"], last.Query["$skip"]), Is.EqualTo(("7", "14")));
             //件数は {表}/$count で読む
             var count = _h.Mock.Requests.First(e => e.Segments.Count == 3 && e.Segments[2] == "$count");

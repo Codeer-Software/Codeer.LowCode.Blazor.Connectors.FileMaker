@@ -159,7 +159,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             {
                 case ChangeKind.Replace:
                     writer.WriteString(column, change.Base64);
-                    writer.WriteString(column + FilenameAnnotation, change.Name);
+                    //実物 26.0.3 は名前の %XX を元の文字に戻して保存し、' を生で送ると 400 / 8310 で断る。% と ' を %XX にして送ると、名前がそのまま保存される
+                    //(" / \ は実物が _ - _ に置き換えて保存する。%22 などで送っても同じなので、そのまま送る)
+                    writer.WriteString(column + FilenameAnnotation, change.Name!.Replace("%", "%25").Replace("'", "%27"));
                     if (change.ContentType != null) writer.WriteString(column + ContentTypeAnnotation, change.ContentType);
                     break;
                 case ChangeKind.Delete:

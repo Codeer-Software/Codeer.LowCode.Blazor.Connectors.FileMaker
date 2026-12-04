@@ -69,8 +69,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var apply = ApplyRequests("Orders");
             Assert.That(apply, Is.Not.Empty);
             //条件は $filter (実物は $apply の filter(...) を断る)
-            Assert.That(apply[0].Filter, Is.EqualTo("Amount gt 1000"));
-            Assert.That(apply[0].Apply, Does.StartWith("groupby((CustomerID),aggregate(OrderID with countdistinct as "));
+            Assert.That(apply[0].Filter, Is.EqualTo("\"Amount\" gt 1000"));
+            Assert.That(apply[0].Apply, Does.StartWith("groupby((\"CustomerID\"),aggregate(\"OrderID\" with countdistinct as "));
             Assert.That(_h.ListRequests("Orders").Where(e => !e.Query.ContainsKey("$apply")), Is.Empty);
         }
 
@@ -130,7 +130,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var actual = result.Rows.ToDictionary(e => (string?)e.Key(0) ?? "", e => (Count: e.Number(0), Max: e.Number(1), Sum: e.Number(2)));
             Assert.That(actual, Is.EquivalentTo(expected));
             Assert.That(actual["株式会社アルファ商事"].Count, Is.EqualTo(3));
-            Assert.That(ApplyRequests("Orders").Single().Apply, Does.StartWith("groupby((CustomerID),aggregate("));
+            Assert.That(ApplyRequests("Orders").Single().Apply, Does.StartWith("groupby((\"CustomerID\"),aggregate("));
         }
 
         [Test]
@@ -208,8 +208,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(expected, Is.Not.Empty);
             Assert.That(result.Rows.ToDictionary(e => (string)e.Key(0)!, e => e.Number(0)), Is.EquivalentTo(expected));
             var apply = ApplyRequests("Orders").Single();
-            Assert.That(apply.Filter, Is.EqualTo("CustomerID eq 'C-001'"));
-            Assert.That(apply.Apply, Does.StartWith("groupby((CustomerID),"));
+            Assert.That(apply.Filter, Is.EqualTo("\"CustomerID\" eq 'C-001'"));
+            Assert.That(apply.Apply, Does.StartWith("groupby((\"CustomerID\"),"));
         }
 
         [Test]
@@ -229,7 +229,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(expected, Is.Not.Empty);
             Assert.That(result.Rows.ToDictionary(e => (string)e.Key(0)!, e => (e.Number(0), (DateOnly?)e.Value(1), e.Number(2))), Is.EquivalentTo(expected.ToDictionary(e => e.Key, e => (e.Value.Count, e.Value.MinDate, e.Value.Max))));
             var apply = ApplyRequests("Orders").Single();
-            Assert.That(apply.Filter, Is.EqualTo("Amount ge 30000"));
+            Assert.That(apply.Filter, Is.EqualTo("\"Amount\" ge 30000"));
             Assert.That(apply.Apply, Does.Not.Contain("filter("));
         }
 
@@ -243,7 +243,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var result = await AggregateAsync(condition);
 
             Assert.That(result.Rows, Is.Empty);
-            Assert.That(ApplyRequests("Orders").Single().Filter, Is.EqualTo("Amount gt 999999999"));
+            Assert.That(ApplyRequests("Orders").Single().Filter, Is.EqualTo("\"Amount\" gt 999999999"));
         }
 
         [Test]
@@ -372,7 +372,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //件数・合計・最大は FileMaker で丸める前の日付ごとに集計して (groupby)、メモリで期間にまとめ直す
             var apply = ApplyRequests("Orders");
             Assert.That(apply, Is.Not.Empty);
-            Assert.That(apply[0].Apply, Does.StartWith("groupby((OrderDate),aggregate(OrderID with countdistinct as "));
+            Assert.That(apply[0].Apply, Does.StartWith("groupby((\"OrderDate\"),aggregate(\"OrderID\" with countdistinct as "));
             Assert.That(_h.ListRequests("Orders").Where(e => !e.Query.ContainsKey("$apply")), Is.Empty);
         }
 
@@ -477,7 +477,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //週・月・四半期・年の鍵は日付 (本体が期間の種類で型を決める)
             Assert.That(result.Rows.Select(e => e.Key(0)), Is.EqualTo(expected.Select(g => (object)g.Key)));
             Assert.That(result.Rows.Select(e => e.Number(0)), Is.EqualTo(expected.Select(g => (decimal?)g.Count())));
-            Assert.That(ApplyRequests("AuditLog").Single().Apply, Does.StartWith("groupby((EventTime),aggregate("));
+            Assert.That(ApplyRequests("AuditLog").Single().Apply, Does.StartWith("groupby((\"EventTime\"),aggregate("));
         }
 
         [Test]

@@ -102,6 +102,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         }
 
         async Task<List<FileMakerTableDefinition>> ReadMetadataAsync()
+            => FileMakerTableDefinition.ParseEdmx(await ReadMetadataXmlAsync());
+
+        async Task<string> ReadMetadataXmlAsync()
         {
             using var response = await SendAsync(() =>
             {
@@ -109,7 +112,19 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 request.Headers.Accept.ParseAdd("application/xml");
                 return request;
             }, true);
-            return FileMakerTableDefinition.ParseEdmx(await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadAsStringAsync();
+        }
+
+        /// <summary>URL を読めないときの FileMaker のコード (名前に ( ) / などがあるスクリプト・値一覧を名前で指したとき)。</summary>
+        const string UrlParseErrorCode = "-1002";
+
+        Dictionary<string, string>? _scriptIds;
+
+        //スクリプトの ID ($metadata の Action の注釈 com.filemaker.odata.ScriptID = "FMSID:n")。最初に要るときに 1 回読む (連携用のアカウントで)
+        async Task<string?> FindScriptIdAsync(string name)
+        {
+            _scriptIds ??= FileMakerTableDefinition.ParseScriptIds(await ReadMetadataXmlAsync());
+            return _scriptIds.GetValueOrDefault(name);
         }
 
         // ---------------------------------------------------------------- 利用者のアカウントの確認 (ログイン)
@@ -118,7 +133,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         /// 利用者の FileMaker のアカウントとパスワードが、このファイルに OData で入れるかを確かめる (アプリのログインに使う)。失敗しても例外を投げずに結果で返す。
         /// このファイルの URL ({db}) へ利用者のアカウントで GET を 1 回送る (やり直さない)。identityScript を渡すと、続けて同じアカウントでそのスクリプトを実行し、
         /// 結果 (Exit Script の値) の JSON {"accountName": ..., "privilegeSetName": ...} をアカウント名と権限セットにする。渡さなければ、入力されたアカウント名をそのまま返す。
-        /// パスワードはどこにも保存しない (結果・メッセージ・例外に入らない)。連携用のアカウント・接続 (HttpClient・表の定義) には触らない。
+        /// パスワードはどこにも保存しない (結果・メッセージ・例外に入らない)。連携用のアカウント・接続 (HttpClient・表の定義) には触らない (identityScript の名前に記号があって ID で呼び直すときだけ、連携用のアカウントで $metadata を読む)。
         /// </summary>
         /// <param name="accountName">FileMaker のアカウント名。空・: を含むものは送らずに InvalidCredentials。</param>
         /// <param name="password">パスワード。空なら送らずに InvalidCredentials。</param>
@@ -219,12 +234,26 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             }
 
             var lists = new List<ValueList>();
+            Dictionary<string, List<string>>? enumTypes = null;
             foreach (var name in rows.Select(e => GetText(e, "ValueListName")).Where(e => !string.IsNullOrEmpty(e)).Distinct(StringComparer.Ordinal))
             {
                 List<JsonElement> values;
                 try
                 {
                     values = await ReadAllRowsAsync(TableUrl(ValueListTablePrefix + name));
+                }
+                catch (FileMakerException e) when (e.Kind == FileMakerErrorKind.InvalidRequest && e.ErrorCode == UrlParseErrorCode)
+                {
+                    //名前に / ( ) などがある値一覧は、システムの表を名前で指せない (実物 26.0.3: 400 / -1002)。
+                    //$metadata の EnumType にある値で代える (値だけ。表示名は無い)
+                    enumTypes ??= FileMakerTableDefinition.ParseEnumTypes(await ReadMetadataXmlAsync());
+                    if (enumTypes.TryGetValue(name!, out var members))
+                    {
+                        var fallback = new ValueList { Name = name! };
+                        foreach (var member in members) fallback.Values.Add((member, null));
+                        lists.Add(fallback);
+                    }
+                    continue;
                 }
                 catch (FileMakerException e) when (IsUnreadableSystemTable(e))
                 {
@@ -536,9 +565,24 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 var content = await response.Content.ReadAsByteArrayAsync();
                 if (content.Length == 0) return null;
                 var disposition = response.Content.Headers.ContentDisposition;
-                var fileName = disposition?.FileNameStar ?? disposition?.FileName;
+                var fileName = disposition?.FileNameStar ?? FromRawUtf8(disposition?.FileName);
                 if (fileName != null) fileName = fileName.Trim().Trim('"');
                 return new ContainerContent(content, response.Content.Headers.ContentType?.MediaType, string.IsNullOrWhiteSpace(fileName) ? null : fileName);
+            }
+        }
+
+        //実物 26.0.3 は Content-Disposition の filename="..." に UTF-8 のバイトをそのまま入れる。.NET はヘッダーを Latin-1 で読むので、
+        //Latin-1 の範囲だけの文字で UTF-8 として正しく読めるなら読み直す (読めなければそのまま)
+        static string? FromRawUtf8(string? text)
+        {
+            if (string.IsNullOrEmpty(text) || text.All(c => c < 0x80) || text.Any(c => 0xFF < c)) return text;
+            try
+            {
+                return new UTF8Encoding(false, true).GetString(Encoding.Latin1.GetBytes(text));
+            }
+            catch (ArgumentException)
+            {
+                return text;
             }
         }
 
@@ -559,11 +603,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         internal async Task<ScriptResult> RunScriptAsync(string name, string? parameterJson, AccountCredentials? account = null)
         {
             if (string.IsNullOrWhiteSpace(name)) throw new FileMakerException("The FileMaker script name is empty.");
-            var url = Settings.ODataUrl + "/Script." + Uri.EscapeDataString(name);
             var body = parameterJson == null ? null : Encoding.UTF8.GetBytes("{\"scriptParameterValue\":" + parameterJson + "}");
-            using var response = await SendAsync(() =>
+            Task<HttpResponseMessage> Send(string script) => SendAsync(() =>
             {
-                var request = new HttpRequestMessage(HttpMethod.Post, url);
+                var request = new HttpRequestMessage(HttpMethod.Post, Settings.ODataUrl + "/Script." + script);
                 request.Headers.Accept.ParseAdd("application/json");
                 if (body != null)
                 {
@@ -572,6 +615,21 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 }
                 return request;
             }, false, ScriptSuccess, account);
+
+            HttpResponseMessage response;
+            try
+            {
+                response = await Send(Uri.EscapeDataString(name));
+            }
+            catch (FileMakerException e) when (e.Kind == FileMakerErrorKind.InvalidRequest && e.ErrorCode == UrlParseErrorCode)
+            {
+                //名前に ( ) / & などがあるスクリプトは、名前では URL を読めないと断られる (実物 26.0.3: 400 / -1002。実行されていない)。
+                //$metadata にある ID (FMSID:n) で呼び直す。ID が分からなければ元のエラー
+                var id = await FindScriptIdAsync(name);
+                if (id == null) throw;
+                response = await Send(id);
+            }
+            using var _ = response;
 
             var text = await response.Content.ReadAsStringAsync();
             try
@@ -601,7 +659,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         {
             var request = new HttpRequestMessage(method, url);
             request.Content = new ByteArrayContent(json);
+            //数字を文字 ("1234567.5") で送る。実物 26.0.3 は JSON の数で送った整数でない値を有効数字 6 桁に丸めて保存する (1234567.5 → 1234570)。
+            //IEEE754Compatible=true を付けると数字の列に文字の数を受け付け、桁を落とさずに保存する (付けないと文字の数は 8309)
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            request.Content.Headers.ContentType.Parameters.Add(new NameValueHeaderValue("IEEE754Compatible", "true"));
             return request;
         }
 

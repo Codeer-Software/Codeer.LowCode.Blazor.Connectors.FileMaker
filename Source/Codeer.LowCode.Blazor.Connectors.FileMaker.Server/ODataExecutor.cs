@@ -532,7 +532,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             //結合先の列の合計・平均・重複なしの件数は行ごとに数える (細かく集計した値からは出せない) のでメモリで集計する
             var joinedRowMeasures = measures.Any(e => e.Column != null && e.Column.Alias != plan.MainAlias && e.Function is not (AggregateFunction.Min or AggregateFunction.Max));
             var useApply = plan.Definition.KeyColumns.Count == 1 && !joinedRowMeasures &&
-                           Fits(filter, OData.FilterRoom(connection.TableUrl(plan.Table), ApplyQuery(plan, null, fineColumns, mainMeasures).Length)) &&
+                           Fits(filter, OData.FilterRoom(connection.TableUrl(plan.Table), ApplyQuery(plan, null, fineColumns, mainMeasures).Length + ApplyPaging(fineColumns, int.MaxValue).Length)) &&
                            !(needMerge && mainMeasures.Any(e => e.Function is AggregateFunction.Avg or AggregateFunction.CountDistinct));
 
             var members = new List<Member>();
@@ -790,12 +790,36 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return OData.ToQueryString(query);
         }
 
-        static async Task<List<Member>> ReadApplyAsync(FileMakerConnection connection, ODataAggregate plan, FilterNode? filter, List<string> fineColumns,
+        /// <summary>$apply の結果の 1 回の応答の行数の上限 (実物 26.0.3 は groupby の組が 10,000 を超えても 10,000 組だけ返し、続きのリンクを付けない)。</summary>
+        internal const int ApplyPageSize = 10000;
+
+        //$apply の結果を全部読む。軸のある集計は、軸で並べて $top / $skip でページに分けて読む (黙って 10,000 組で切れないように)。MaxRows を超えたらエラー
+        static async Task<List<JsonElement>> ReadApplyRowsAsync(FileMakerConnection connection, ODataAggregate plan, FilterNode? filter, List<string> fineColumns,
             List<AggregateValue> mainMeasures, int maxRows)
         {
             var url = connection.TableUrl(plan.Table) + ApplyQuery(plan, filter, fineColumns, mainMeasures);
+            if (fineColumns.Count == 0) return await FileMakerConnector.ReadRowsAsync(connection, url, null, maxRows);
+            var rows = new List<JsonElement>();
+            while (true)
+            {
+                var page = await FileMakerConnector.ReadRowsAsync(connection, url + ApplyPaging(fineColumns, rows.Count), null, ApplyPageSize);
+                rows.AddRange(page);
+                if (maxRows < rows.Count) throw TooManyRows(maxRows);
+                if (page.Count < ApplyPageSize) return rows;
+            }
+        }
+
+        //軸のある集計のページの指定 ($apply の後ろに足す。軸が無ければ空)。URL の長さの見積もりにも使う
+        static string ApplyPaging(List<string> fineColumns, int skip)
+            => fineColumns.Count == 0 ? string.Empty
+                : "&" + OData.ToQueryString(new() { ("$orderby", string.Join(",", fineColumns.Select(OData.Name))) })[1..]
+                  + "&$top=" + ApplyPageSize.ToString(CultureInfo.InvariantCulture) + "&$skip=" + skip.ToString(CultureInfo.InvariantCulture);
+
+        static async Task<List<Member>> ReadApplyAsync(FileMakerConnection connection, ODataAggregate plan, FilterNode? filter, List<string> fineColumns,
+            List<AggregateValue> mainMeasures, int maxRows)
+        {
             var members = new List<Member>();
-            foreach (var element in await FileMakerConnector.ReadRowsAsync(connection, url, null, maxRows))
+            foreach (var element in await ReadApplyRowsAsync(connection, plan, filter, fineColumns, mainMeasures, maxRows))
             {
                 var member = new Member { Measures = new() };
                 var row = new Dictionary<string, object?>(StringComparer.Ordinal);

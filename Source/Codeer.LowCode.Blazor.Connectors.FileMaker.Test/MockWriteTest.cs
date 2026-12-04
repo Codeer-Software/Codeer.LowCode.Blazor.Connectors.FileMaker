@@ -100,7 +100,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(post.Method, Is.EqualTo("POST"));
             Assert.That(post.Prefer, Is.EqualTo("return=representation"));
             Assert.That(BodyText(post).Keys, Is.EquivalentTo(new[] { "CustomerID", "OrderDate", "Amount", "Note", "Version", "Deleted" }));
-            Assert.That(BodyText(post)["Deleted"], Is.EqualTo("0"));
+            //数字は文字で送る (Content-Type の IEEE754Compatible=true。JSON の数にすると実物は 6 桁に丸める)
+            Assert.That(BodyText(post)["Deleted"], Is.EqualTo("\"0\""));
+            Assert.That(post.ContentType, Is.EqualTo("application/json; IEEE754Compatible=true"));
             Assert.That(BodyText(post)["OrderDate"], Is.EqualTo("\"2026-11-16\""));
             //読み直しても同じ
             var read = (await DetailAsync("Order", "1026"))!;
@@ -128,7 +130,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(row["受け取り時刻"], Is.EqualTo(new TimeOnly(8, 45, 30)));
             Assert.That(row["UnitPrice"], Is.Null);
             //数字の列へのリンクの値は数値で送る
-            Assert.That(BodyText(_h.WriteRequests.Single())["OrderID"], Is.EqualTo("1002"));
+            Assert.That(BodyText(_h.WriteRequests.Single())["OrderID"], Is.EqualTo("\"1002\""));
         }
 
         [Test]
@@ -279,7 +281,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var patch = _h.WriteRequests.Single();
             Assert.That(patch.Method, Is.EqualTo("PATCH"));
             Assert.That(patch.Segments[1], Is.EqualTo("Orders(1004)"));
-            Assert.That(BodyText(patch), Is.EqualTo(new Dictionary<string, string> { ["Note"] = "\"変更後\"", ["Amount"] = "99.5" }));
+            Assert.That(BodyText(patch), Is.EqualTo(new Dictionary<string, string> { ["Note"] = "\"変更後\"", ["Amount"] = "\"99.5\"" }));
             var after = _h.Mock.GetRow("Orders", 1004)!;
             Assert.That(after["Note"], Is.EqualTo("変更後"));
             Assert.That(after["Amount"], Is.EqualTo(99.5m));
@@ -388,9 +390,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //件数を数えずに、キーと版を $filter に書いた PATCH {表} 1 回 (If-Match なし)
             var patch = _h.WriteRequests.Single();
             Assert.That((patch.Method, patch.Segments[1]), Is.EqualTo(("PATCH", "Orders")));
-            Assert.That(patch.Query["$filter"], Is.EqualTo("(OrderID eq 1003) and (Version eq 3)"));
+            Assert.That(patch.Query["$filter"], Is.EqualTo("(\"OrderID\" eq 1003) and (\"Version\" eq 3)"));
             Assert.That(patch.IfMatch, Is.Null);
-            Assert.That(BodyText(patch), Is.EqualTo(new Dictionary<string, string> { ["Note"] = "\"ロックつき\"", ["Version"] = "4" }));
+            Assert.That(BodyText(patch), Is.EqualTo(new Dictionary<string, string> { ["Note"] = "\"ロックつき\"", ["Version"] = "\"4\"" }));
             Assert.That(_h.Mock.Requests.Where(e => e.Segments.Count == 3 && e.Segments[2] == "$count"), Is.Empty);
         }
 
@@ -407,7 +409,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //条件つきの PATCH は 0 件で、行は変わらない
             var patch = _h.WriteRequests.Single();
             Assert.That((patch.Method, patch.Segments[1]), Is.EqualTo(("PATCH", "Orders")));
-            Assert.That(patch.Query["$filter"], Is.EqualTo("(OrderID eq 1003) and (Version eq 2)"));
+            Assert.That(patch.Query["$filter"], Is.EqualTo("(\"OrderID\" eq 1003) and (\"Version\" eq 2)"));
             var row = _h.Mock.GetRow("Orders", 1003)!;
             Assert.That((row["Note"], row["Version"]), Is.EqualTo(("午前中に配送", 3m)));
         }
@@ -422,7 +424,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             });
 
             Assert.That(result.ExceptionMessage, Is.Not.Empty);
-            Assert.That(_h.WriteRequests.Single().Query["$filter"], Is.EqualTo("(OrderID eq 9999) and (Version eq 1)"));
+            Assert.That(_h.WriteRequests.Single().Query["$filter"], Is.EqualTo("(\"OrderID\" eq 9999) and (\"Version\" eq 1)"));
             Assert.That(_h.Rows("Orders"), Has.Count.EqualTo(25));
             Assert.That(_h.Mock.GetRow("Orders", 9999), Is.Null);
         }
@@ -493,7 +495,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //「版が空」は合う
             Assert.That((await _h.Connector.UpdateAsync(Command(null))).IsUpdated, Is.True);
             Assert.That(_h.Mock.GetRow("Orders", 1004)!["Note"], Is.EqualTo("版が空"));
-            Assert.That(_h.WriteRequests.Last().Query["$filter"], Is.EqualTo("(OrderID eq 1004) and (Version eq null)"));
+            Assert.That(_h.WriteRequests.Last().Query["$filter"], Is.EqualTo("(\"OrderID\" eq 1004) and (\"Version\" eq null)"));
             //版のある行に「版が空」は合わない
             Assert.That((await _h.Connector.UpdateAsync(new ConnectorUpdateCommand
             {
@@ -515,9 +517,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //キーと「削除済みでない」を $filter に書いた PATCH {表} 1 回
             var patch = _h.WriteRequests.Single();
             Assert.That((patch.Method, patch.Segments[1]), Is.EqualTo(("PATCH", "Orders")));
-            Assert.That(patch.Query["$filter"], Does.StartWith("(OrderID eq 1002) and "));
+            Assert.That(patch.Query["$filter"], Does.StartWith("(\"OrderID\" eq 1002) and "));
             Assert.That(patch.IfMatch, Is.Null);
-            Assert.That(BodyText(patch), Is.EqualTo(new Dictionary<string, string> { ["Deleted"] = "1" }));
+            Assert.That(BodyText(patch), Is.EqualTo(new Dictionary<string, string> { ["Deleted"] = "\"1\"" }));
             Assert.That(await DetailAsync("OrderSoft", "1002"), Is.Null);
             //論理削除済みの行の削除は条件に合わず 0 件で失敗 (行は変わらない)
             _h.Mock.ClearRequests();
@@ -533,7 +535,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var result = await UpdateAsync("OrderSoft", "1006", e => e.Fields["Note"] = new TextFieldData { Value = "削除済みに書く" });
 
             Assert.That(result.ExceptionMessage, Is.Not.Empty);
-            Assert.That(_h.WriteRequests.Single().Query["$filter"], Does.StartWith("(OrderID eq 1006) and "));
+            Assert.That(_h.WriteRequests.Single().Query["$filter"], Does.StartWith("(\"OrderID\" eq 1006) and "));
             Assert.That(_h.Mock.GetRow("Orders", 1006)!["Note"], Is.Null);
         }
 
@@ -555,7 +557,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             _h.Mock.ClearRequests();
             AssertSucceeded(await UpdateAsync("OrderCalc", created.DestinationId, e => e.Fields["Amount"] = new NumberFieldData { Value = 2000 }));
-            Assert.That(BodyText(_h.WriteRequests.Single()), Is.EqualTo(new Dictionary<string, string> { ["Amount"] = "2000" }));
+            Assert.That(BodyText(_h.WriteRequests.Single()), Is.EqualTo(new Dictionary<string, string> { ["Amount"] = "\"2000\"" }));
             Assert.That(_h.Mock.GetRow("Orders", decimal.Parse(created.DestinationId))!["AmountWithTax"], Is.EqualTo(2200m));
         }
 
@@ -591,12 +593,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 必須の項目を空欄にする更新もFileMakerExceptionで上がり値は変わらない()
+        public async Task 必須の項目を空欄にする更新は型の不一致8309で上がり値は変わらない()
         {
             var result = await UpdateAsync("Customer", "C-001", e => e.Fields["CompanyName"] = new TextFieldData { Value = null });
 
+            //実物 26.0.3 は更新で必須の列を空にすると 509 でなく 8309 "Incompatible types in assignment." (作成で必須の列が無いときだけ 509)。どの列かは文言に出ない (既知の制限)
             var ex = FindFileMakerException(result.Exception);
-            Assert.That(ex?.ErrorCode, Is.EqualTo("509"), result.ExceptionMessage);
+            Assert.That(ex?.ErrorCode, Is.EqualTo("8309"), result.ExceptionMessage);
             Assert.That(_h.Mock.GetRow("Customers", "C-001")!["会社名"], Is.EqualTo("株式会社アルファ商事"));
         }
 

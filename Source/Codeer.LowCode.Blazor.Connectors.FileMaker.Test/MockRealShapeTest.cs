@@ -144,7 +144,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(page.TotalCount, Is.EqualTo(_h.Rows("AuditLog").Count));
             Assert.That(page.Items.Select(Id), Has.All.Matches<string>(e => long.TryParse(e, out _)));
             var list = _h.ListRequests("AuditLog").Last();
-            Assert.That(list.Query["$select"].Split(','), Does.Contain("ROWID").And.Contain("Action"));
+            Assert.That(list.Query["$select"].Split(','), Does.Contain("\"ROWID\"").And.Contain("\"Action\""));
             Assert.That(_h.Mock.Requests.Any(e => e.Segments.Count == 3 && e.Segments[1] == "AuditLog" && e.Segments[2] == "$count"), Is.True);
 
             //作成: 本文に ROWID が無いので Location の行を $select=ROWID で読み直す
@@ -158,7 +158,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var newId = added.DestinationId;
             Assert.That(_h.Mock.GetRow("AuditLog", long.Parse(newId))!["Action"], Is.EqualTo("Create"));
             var reread = _h.Mock.Requests.Single(e => e.Method == "GET" && e.Segments.Count == 2 && e.Segments[1] == $"AuditLog(ROWID={newId})");
-            Assert.That(reread.Query["$select"], Is.EqualTo("ROWID"));
+            Assert.That(reread.Query["$select"], Is.EqualTo("\"ROWID\""));
             //作成の本文に null の項目は入れない
             var post = _h.WriteRequests.Single();
             Assert.That(JsonDocument.Parse(post.Body!).RootElement.EnumerateObject().Select(e => e.Name), Is.EquivalentTo(new[] { "EventTime", "Action" }));
@@ -198,7 +198,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //結合先の読みは ROWID で絞り、ROWID を $select に書く
             var join = _h.ListRequests("AuditLog").Last();
             Assert.That(join.Query["$filter"], Does.Contain("ROWID"));
-            Assert.That(join.Query["$select"].Split(','), Does.Contain("ROWID"));
+            Assert.That(join.Query["$select"].Split(','), Does.Contain("\"ROWID\""));
         }
 
         // ---------------------------------------------------------------- $count

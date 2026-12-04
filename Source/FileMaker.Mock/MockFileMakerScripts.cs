@@ -10,16 +10,33 @@ namespace FileMaker.Mock
         const string ValueListsTable = "FileMaker_ValueLists";
         const string ValueListTablePrefix = "FileMaker_ValueList_";
 
+        /// <summary>スクリプトの ID ($metadata の Action の注釈 com.filemaker.odata.ScriptID。定義の順に FMSID:1, 2, ...)。</summary>
+        static string ScriptId(int index) => "FMSID:" + (index + 1).ToString(CultureInfo.InvariantCulture);
+
+        /// <summary>名前に含むと URL を読めない記号 (実物 26.0.3 は 400 / -1002 "parse failure in URL at: ')'")。</summary>
+        static readonly char[] UnparsableNameChars = { ')', '(', '/', '&' };
+
+        static MockODataException NameParseFailure(string name)
+            => new("-1002", $"Error: parse failure in URL at: '{UnparsableNameChars.First(e => name.Contains(e))}'");
+
         /// <summary>
-        /// スクリプトを実行する。本文は空 (引数なし) か {"scriptParameterValue": 値}。値は文字・数値・オブジェクト (文字にして渡す)。
+        /// スクリプトを実行する。名前 (Script.名前) か $metadata の ID (Script.FMSID:n) で指す。名前に ( ) / &amp; があると名前では呼べない (400 / -1002。ID なら呼べる)。
+        /// 本文は空 (引数なし) か {"scriptParameterValue": 値}。値は文字・数値・オブジェクト (文字にして渡す)。
         /// 応答は 200 の {"scriptResult":{"code":n,"resultParameter":"..."}}。スクリプトのエラーも 200 で code が 0 以外。無いスクリプトは 404 (error -1029。実物 26.0.3 と同じ)。
+        /// スクリプトを実行できないアカウント (<see cref="MockAccount.CanRunScripts"/>) は 200 で code 9 (実物 26.0.3)。
         /// </summary>
         MockResponse RunScript(string name, MockRequest request, MockAccount account)
         {
             GetOptions(request);
+            if (name.IndexOfAny(UnparsableNameChars) >= 0) throw NameParseFailure(name);
             MockScript? script;
-            lock (_lock) script = Scripts.FirstOrDefault(e => e.Name == name);
+            lock (_lock)
+            {
+                var index = name.StartsWith("FMSID:", StringComparison.Ordinal) ? Enumerable.Range(0, Scripts.Count).Cast<int?>().FirstOrDefault(e => ScriptId(e!.Value) == name) : null;
+                script = index != null ? Scripts[index.Value] : Scripts.FirstOrDefault(e => e.Name == name);
+            }
             if (script == null) return Error(404, "-1029", $"Script '{name}' not found");
+            if (!account.CanRunScripts) return ScriptResult(request, 9, null);
 
             string? parameter = null;
             if (!string.IsNullOrEmpty(request.Body))
@@ -69,6 +86,11 @@ namespace FileMaker.Mock
                     break;
             }
 
+            return ScriptResult(request, code, result);
+        }
+
+        MockResponse ScriptResult(MockRequest request, int code, string? result)
+        {
             var response = Json(200, w =>
             {
                 w.WriteStartObject();
@@ -85,6 +107,8 @@ namespace FileMaker.Mock
         MockResponse ReadValueListTable(string resource, MockRequest request)
         {
             GetOptions(request);
+            //名前に ( ) / などのある値一覧は、システムの表を名前で指せない (実物 26.0.3 は 400 / -1002。値は $metadata の EnumType にある)
+            if (resource.StartsWith(ValueListTablePrefix, StringComparison.Ordinal) && resource.IndexOfAny(UnparsableNameChars) >= 0) throw NameParseFailure(resource);
             if (!PublishValueLists) return TableNotFound(resource);
             List<MockValueList> lists;
             lock (_lock) lists = ValueLists.ToList();

@@ -60,7 +60,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var read = await Build(Query("Customer", null, "CustomerID", "顧客 名"));
             Assert.That(read.Table, Is.EqualTo("Customer"));
             Assert.That(read.Columns.Select(e => (e.Alias, e.Column)), Is.EqualTo(new[] { ("", "CustomerID"), ("", "顧客 名") }));
-            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Escape("CustomerID,\"顧客 名\"")));
+            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Escape("\"CustomerID\",\"顧客 名\"")));
             Assert.That(read.Limit, Is.Null);
             Assert.That(read.Filter, Is.Null);
         }
@@ -73,13 +73,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             query.Limit = 20;
             query.Offset = 40;
             var read = await Build(query);
-            Assert.That(read.Filter, Is.EqualTo("(CreditLimit ge 10) and (Name eq 'O''Neil')"));
+            Assert.That(read.Filter, Is.EqualTo("(\"CreditLimit\" ge 10) and (\"Name\" eq 'O''Neil')"));
             //ページングつきは並びの最後にキーを足す
-            Assert.That(read.OrderBy, Is.EqualTo(new[] { "Name desc", "StartDate", "CustomerID" }));
+            Assert.That(read.OrderBy, Is.EqualTo(new[] { "\"Name\" desc", "\"StartDate\"", "\"CustomerID\"" }));
             Assert.That(read.Limit, Is.EqualTo(20));
             Assert.That(read.Offset, Is.EqualTo(40));
-            Assert.That(read.ToQuery(), Is.EqualTo("?$select=Name&$filter=" + Escape("(CreditLimit ge 10) and (Name eq 'O''Neil')") +
-                "&$orderby=" + Escape("Name desc,StartDate,CustomerID") + "&$top=20&$skip=40"));
+            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Escape("\"Name\"") + "&$filter=" + Escape("(\"CreditLimit\" ge 10) and (\"Name\" eq 'O''Neil')") +
+                "&$orderby=" + Escape("\"Name\" desc,\"StartDate\",\"CustomerID\"") + "&$top=20&$skip=40"));
         }
 
         [Test]
@@ -89,7 +89,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             query.OrderBy = new() { Order("CustomerID", true) };
             query.Limit = 10;
             var read = await Build(query);
-            Assert.That(read.OrderBy, Is.EqualTo(new[] { "CustomerID desc" }));
+            Assert.That(read.OrderBy, Is.EqualTo(new[] { "\"CustomerID\" desc" }));
             Assert.That(read.ToQuery(), Does.Not.Contain("$skip"));
         }
 
@@ -99,7 +99,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var query = Query("Customer", null, "Name");
             query.OrderBy = new() { Order("Name") };
             var read = await Build(query);
-            Assert.That(read.OrderBy, Is.EqualTo(new[] { "Name" }));
+            Assert.That(read.OrderBy, Is.EqualTo(new[] { "\"Name\"" }));
         }
 
         [Test]
@@ -107,7 +107,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var read = await Build(Query("Region", Eq("RegionCode", "R-1"), "RegionCode", "RegionName", "CountryID"));
             Assert.That(read.Columns.Select(e => e.Column), Is.EqualTo(new[] { "RegionCode", "RegionName", "CountryID" }));
-            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Escape("RegionCode,RegionName,CountryID") + "&$filter=" + Escape("RegionCode eq 'R-1'")));
+            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Escape("\"RegionCode\",\"RegionName\",\"CountryID\"") + "&$filter=" + Escape("\"RegionCode\" eq 'R-1'")));
         }
 
         [Test]
@@ -115,7 +115,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             //ROWID / ROWMODID は既定の応答に入らない ($select に書いたときだけ返る)
             var log = await Build(Query("Log", Eq("ROWID", 5m), "ROWID", "Message"));
-            Assert.That(log.ToQuery(), Is.EqualTo("?$select=" + Escape("ROWID,Message") + "&$filter=" + Escape("ROWID eq 5")));
+            Assert.That(log.ToQuery(), Is.EqualTo("?$select=" + Escape("\"ROWID\",\"Message\"") + "&$filter=" + Escape("\"ROWID\" eq 5")));
             var customer = await Build(Query("Customer", Eq("CustomerID", "C-1"), "CustomerID", "ROWID", "ROWMODID", "顧客 名"));
             Assert.That(customer.SelectColumns, Does.Contain("ROWID").And.Contain("ROWMODID").And.Contain("顧客 名"));
         }
@@ -135,7 +135,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             query.IncludeTotalCount = true;
             var read = await Build(query);
             Assert.That(read.IncludeTotalCount, Is.True);
-            Assert.That(read.ToCountQuery(), Is.EqualTo("/$count?$filter=" + Escape("Name eq 'A'")));
+            Assert.That(read.ToCountQuery(), Is.EqualTo("/$count?$filter=" + Escape("\"Name\" eq 'A'")));
             var all = await Build(Query("Customer", null, "Name"));
             Assert.That(all.IncludeTotalCount, Is.False);
             Assert.That(all.ToCountQuery(), Is.EqualTo("/$count"));
@@ -175,8 +175,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public void 結合先の値のfilter()
         {
-            Assert.That(OData.JoinFilter("RegionCode", new[] { "'A'", "'B'" }), Is.EqualTo("(RegionCode eq 'A') or (RegionCode eq 'B')"));
-            Assert.That(OData.JoinFilter("CountryID", new[] { "1" }), Is.EqualTo("CountryID eq 1"));
+            Assert.That(OData.JoinFilter("RegionCode", new[] { "'A'", "'B'" }), Is.EqualTo("(\"RegionCode\" eq 'A') or (\"RegionCode\" eq 'B')"));
+            Assert.That(OData.JoinFilter("CountryID", new[] { "1" }), Is.EqualTo("\"CountryID\" eq 1"));
             //文字の値を数字の列に当てる (数と文字の結合)
             Assert.That(OData.LiteralFor(FileMakerColumnKind.Number, "12"), Is.EqualTo("12"));
             Assert.That(OData.LiteralFor(FileMakerColumnKind.Number, "x"), Is.Null);
@@ -186,12 +186,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         // ---------------------------------------------------------------- 条件
 
         //等しくないは、列が空の行に合わない (本体の約束)。空でないことを明示して書く
-        [TestCase(ConnectorComparison.Equal, "CreditLimit eq 1.5")]
-        [TestCase(ConnectorComparison.NotEqual, "(CreditLimit ne null) and (CreditLimit ne 1.5)")]
-        [TestCase(ConnectorComparison.LessThan, "CreditLimit lt 1.5")]
-        [TestCase(ConnectorComparison.LessThanOrEqual, "CreditLimit le 1.5")]
-        [TestCase(ConnectorComparison.GreaterThan, "CreditLimit gt 1.5")]
-        [TestCase(ConnectorComparison.GreaterThanOrEqual, "CreditLimit ge 1.5")]
+        [TestCase(ConnectorComparison.Equal, "\"CreditLimit\" eq 1.5")]
+        [TestCase(ConnectorComparison.NotEqual, "(\"CreditLimit\" ne null) and (\"CreditLimit\" ne 1.5)")]
+        [TestCase(ConnectorComparison.LessThan, "\"CreditLimit\" lt 1.5")]
+        [TestCase(ConnectorComparison.LessThanOrEqual, "\"CreditLimit\" le 1.5")]
+        [TestCase(ConnectorComparison.GreaterThan, "\"CreditLimit\" gt 1.5")]
+        [TestCase(ConnectorComparison.GreaterThanOrEqual, "\"CreditLimit\" ge 1.5")]
         public async Task 比較(ConnectorComparison comparison, string expected)
         {
             Assert.That(await Filter(Cmp("CreditLimit", comparison, 1.5m)), Is.EqualTo(expected));
@@ -200,8 +200,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 空の判定()
         {
-            Assert.That(await Filter(IsNull("Name")), Is.EqualTo("Name eq null"));
-            Assert.That(await Filter(IsNull("Name", true)), Is.EqualTo("Name ne null"));
+            Assert.That(await Filter(IsNull("Name")), Is.EqualTo("\"Name\" eq null"));
+            Assert.That(await Filter(IsNull("Name", true)), Is.EqualTo("\"Name\" ne null"));
         }
 
         [Test]
@@ -209,30 +209,30 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var escape = (char)1;
             //実物の contains は % _ をワイルドカード、\ をエスケープとして読むので、前に \ を付けて文字にする
-            Assert.That(await Filter(Contains("Name", $"a%b_c{escape}'d\\e")), Is.EqualTo($"contains(Name,'a\\%b\\_c{escape}''d\\\\e')"));
+            Assert.That(await Filter(Contains("Name", $"a%b_c{escape}'d\\e")), Is.EqualTo($"contains(\"Name\",'a\\%b\\_c{escape}''d\\\\e')"));
         }
 
         [Test]
         public async Task 部分一致の否定は空でない行に限る()
         {
-            Assert.That(await Filter(Contains("Name", "abc", true)), Is.EqualTo("(Name ne null) and (not (contains(Name,'abc')))"));
+            Assert.That(await Filter(Contains("Name", "abc", true)), Is.EqualTo("(\"Name\" ne null) and (not (contains(\"Name\",'abc')))"));
         }
 
         [Test]
         public async Task InとNotIn()
         {
-            Assert.That(await Filter(In("RegionCode", false, "A", "B")), Is.EqualTo("(RegionCode eq 'A') or (RegionCode eq 'B')"));
+            Assert.That(await Filter(In("RegionCode", false, "A", "B")), Is.EqualTo("(\"RegionCode\" eq 'A') or (\"RegionCode\" eq 'B')"));
             //否定は列が空の行に合わない
-            Assert.That(await Filter(In("RegionCode", true, "A", "B")), Is.EqualTo("(RegionCode ne null) and ((RegionCode eq null) or not ((RegionCode eq 'A') or (RegionCode eq 'B')))"));
-            Assert.That(await Filter(In("RegionCode", false, "A")), Is.EqualTo("RegionCode eq 'A'"));
-            Assert.That(await Filter(In("RegionCode", true, "A")), Is.EqualTo("(RegionCode ne null) and ((RegionCode eq null) or not (RegionCode eq 'A'))"));
+            Assert.That(await Filter(In("RegionCode", true, "A", "B")), Is.EqualTo("(\"RegionCode\" ne null) and ((\"RegionCode\" eq null) or not ((\"RegionCode\" eq 'A') or (\"RegionCode\" eq 'B')))"));
+            Assert.That(await Filter(In("RegionCode", false, "A")), Is.EqualTo("\"RegionCode\" eq 'A'"));
+            Assert.That(await Filter(In("RegionCode", true, "A")), Is.EqualTo("(\"RegionCode\" ne null) and ((\"RegionCode\" eq null) or not (\"RegionCode\" eq 'A'))"));
         }
 
         //長さ 0 の文字は空の値として書く ('' は実物の $filter に書けない = -1002。FileMaker は長さ 0 の文字と空を区別しない)。空はどの文字よりも小さい
-        [TestCase(ConnectorComparison.Equal, "Name eq null")]
-        [TestCase(ConnectorComparison.NotEqual, "Name ne null")]
-        [TestCase(ConnectorComparison.GreaterThan, "Name ne null")]
-        [TestCase(ConnectorComparison.LessThanOrEqual, "Name eq null")]
+        [TestCase(ConnectorComparison.Equal, "\"Name\" eq null")]
+        [TestCase(ConnectorComparison.NotEqual, "\"Name\" ne null")]
+        [TestCase(ConnectorComparison.GreaterThan, "\"Name\" ne null")]
+        [TestCase(ConnectorComparison.LessThanOrEqual, "\"Name\" eq null")]
         [TestCase(ConnectorComparison.GreaterThanOrEqual, null)]
         [TestCase(ConnectorComparison.LessThan, "")]
         public async Task 長さ0の文字との比較は空の値として書く(ConnectorComparison comparison, string? expected)
@@ -248,25 +248,25 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 長さ0の文字を含むInとNotIn()
         {
-            Assert.That(await Filter(In("Name", false, "", "A", "A")), Is.EqualTo("(Name eq 'A') or (Name eq null)"));
-            Assert.That(await Filter(In("Name", false, "")), Is.EqualTo("Name eq null"));
+            Assert.That(await Filter(In("Name", false, "", "A", "A")), Is.EqualTo("(\"Name\" eq 'A') or (\"Name\" eq null)"));
+            Assert.That(await Filter(In("Name", false, "")), Is.EqualTo("\"Name\" eq null"));
             //否定は空でない行だけ (空の値との不一致はその中に含まれる)
-            Assert.That(await Filter(In("Name", true, "", "A")), Is.EqualTo("(Name ne null) and ((Name eq null) or not (Name eq 'A'))"));
-            Assert.That(await Filter(In("Name", true, "")), Is.EqualTo("Name ne null"));
+            Assert.That(await Filter(In("Name", true, "", "A")), Is.EqualTo("(\"Name\" ne null) and ((\"Name\" eq null) or not (\"Name\" eq 'A'))"));
+            Assert.That(await Filter(In("Name", true, "")), Is.EqualTo("\"Name\" ne null"));
         }
 
         [Test]
         public void 値の量はURLにしたときのバイト数()
         {
             //集めた値 1 つは "(列 eq 値) or " を URL にした長さ
-            Assert.That(OData.ValueCost("Name", OData.Literal("A")), Is.EqualTo(Escape("(Name eq 'A') or ").Length));
+            Assert.That(OData.ValueCost("Name", OData.Literal("A")), Is.EqualTo(Escape("(\"Name\" eq 'A') or ").Length));
             var longText = OData.Literal(new string('x', 3000));
-            Assert.That(OData.ValueCost("Name", longText), Is.EqualTo(Escape($"(Name eq {longText}) or ").Length));
+            Assert.That(OData.ValueCost("Name", longText), Is.EqualTo(Escape($"(\"Name\" eq {longText}) or ").Length));
             //日本語は URL で 1 文字 9 バイト。列名も符号化した長さ
             Assert.That(OData.ValueCost("Name", OData.Literal(new string('あ', 1000))), Is.GreaterThan(9000));
             Assert.That(OData.ValueCost("顧客 名", "'x'"), Is.EqualTo(Escape("(\"顧客 名\" eq 'x') or ").Length));
             //比較 1 つは "(比較) and " の長さ以上
-            Assert.That(OData.TermCost("Name eq 'A'"), Is.GreaterThanOrEqualTo(Escape("(Name eq 'A') and ").Length));
+            Assert.That(OData.TermCost("\"Name\" eq 'A'"), Is.GreaterThanOrEqualTo(Escape("(\"Name\" eq 'A') and ").Length));
             Assert.That(OData.TermCost("\"顧客 名\" ne null"), Is.GreaterThanOrEqualTo(Escape("(\"顧客 名\" ne null) and ").Length));
         }
 
@@ -276,7 +276,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(OData.SelectLength(Array.Empty<string>()), Is.EqualTo(0));
             //"&$select=..." の長さ (重なる列は 1 つ)
             Assert.That(OData.SelectLength(new[] { "CustomerID", "顧客 名", "CustomerID" }),
-                Is.EqualTo(OData.ToQueryString(new() { ("$select", "CustomerID,\"顧客 名\"") }).Length));
+                Is.EqualTo(OData.ToQueryString(new() { ("$select", "\"CustomerID\",\"顧客 名\"") }).Length));
             var japanese = Enumerable.Range(0, 30).Select(i => "とても長い日本語の項目名その" + i).ToList();
             Assert.That(OData.SelectLength(japanese), Is.EqualTo(OData.ToQueryString(new() { ("$select", string.Join(",", japanese.Select(OData.Name))) }).Length));
         }
@@ -366,7 +366,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var room = OData.FilterRoom("https://fms.example.com/fmi/odata/v4/Sales/Customer", 0);
             //短い値は 100 個を超えても 1 回に書ける (数でなく URL の長さで決める)
-            var shortValues = In("Name", false, Enumerable.Range(0, 200).Select(i => (object)("V" + i.ToString("00000"))).ToArray());
+            var shortValues = In("Name", false, Enumerable.Range(0, 150).Select(i => (object)("V" + i.ToString("00000"))).ToArray());
             var manyValues = In("Name", false, Enumerable.Range(0, 300).Select(i => (object)("V" + i.ToString("00000"))).ToArray());
             var longValues = In("Name", false, new string('x', 3000), new string('y', 3000), new string('z', 3000));
 
@@ -382,10 +382,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task andとorの入れ子()
         {
             Assert.That(await Filter(And(Eq("Name", "A"), Or(Eq("CreditLimit", 1m), Eq("CreditLimit", 2m)))),
-                Is.EqualTo("(Name eq 'A') and ((CreditLimit eq 1) or (CreditLimit eq 2))"));
+                Is.EqualTo("(\"Name\" eq 'A') and ((\"CreditLimit\" eq 1) or (\"CreditLimit\" eq 2))"));
             //本体が否定を押し下げた形 (not (a or b) = (a でない) and (b でない))
             Assert.That(await Filter(And(Eq("Name", "A"), And(Ne("CreditLimit", 1m), Ne("CreditLimit", 2m)))),
-                Is.EqualTo("(Name eq 'A') and (((CreditLimit ne null) and (CreditLimit ne 1)) and ((CreditLimit ne null) and (CreditLimit ne 2)))"));
+                Is.EqualTo("(\"Name\" eq 'A') and (((\"CreditLimit\" ne null) and (\"CreditLimit\" ne 1)) and ((\"CreditLimit\" ne null) and (\"CreditLimit\" ne 2)))"));
         }
 
         [Test]
@@ -402,30 +402,30 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 値のリテラル()
         {
-            Assert.That(await Filter(Eq("IsActive", true)), Is.EqualTo("IsActive eq 1"));
-            Assert.That(await Filter(Eq("StartDate", new DateOnly(2026, 1, 2))), Is.EqualTo("StartDate eq 2026-01-02"));
-            Assert.That(await Filter(Eq("OpenTime", new TimeOnly(9, 5, 7))), Is.EqualTo("OpenTime eq 09:05:07"));
+            Assert.That(await Filter(Eq("IsActive", true)), Is.EqualTo("\"IsActive\" eq 1"));
+            Assert.That(await Filter(Eq("StartDate", new DateOnly(2026, 1, 2))), Is.EqualTo("\"StartDate\" eq 2026-01-02"));
+            Assert.That(await Filter(Eq("OpenTime", new TimeOnly(9, 5, 7))), Is.EqualTo("\"OpenTime\" eq 09:05:07"));
             //タイムスタンプは壁時計の値に Z を付ける (UTC に変換しない)
-            Assert.That(await Filter(Eq("LastModified", new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Local))), Is.EqualTo("LastModified eq 2026-03-04T05:06:07Z"));
+            Assert.That(await Filter(Eq("LastModified", new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Local))), Is.EqualTo("\"LastModified\" eq 2026-03-04T05:06:07Z"));
             Assert.That(await Filter(Eq("顧客 名", "x")), Is.EqualTo("\"顧客 名\" eq 'x'"));
         }
 
         //日付の列に日時の値が来たら、日付を 0:00 の日時として比べる
-        [TestCase(ConnectorComparison.Equal, 0, "StartDate eq 2026-01-02")]
-        [TestCase(ConnectorComparison.GreaterThan, 0, "StartDate gt 2026-01-02")]
-        [TestCase(ConnectorComparison.GreaterThan, 9, "StartDate gt 2026-01-02")]
-        [TestCase(ConnectorComparison.GreaterThanOrEqual, 9, "StartDate gt 2026-01-02")]
-        [TestCase(ConnectorComparison.LessThan, 9, "StartDate le 2026-01-02")]
-        [TestCase(ConnectorComparison.LessThanOrEqual, 9, "StartDate le 2026-01-02")]
-        [TestCase(ConnectorComparison.LessThan, 0, "StartDate lt 2026-01-02")]
+        [TestCase(ConnectorComparison.Equal, 0, "\"StartDate\" eq 2026-01-02")]
+        [TestCase(ConnectorComparison.GreaterThan, 0, "\"StartDate\" gt 2026-01-02")]
+        [TestCase(ConnectorComparison.GreaterThan, 9, "\"StartDate\" gt 2026-01-02")]
+        [TestCase(ConnectorComparison.GreaterThanOrEqual, 9, "\"StartDate\" gt 2026-01-02")]
+        [TestCase(ConnectorComparison.LessThan, 9, "\"StartDate\" le 2026-01-02")]
+        [TestCase(ConnectorComparison.LessThanOrEqual, 9, "\"StartDate\" le 2026-01-02")]
+        [TestCase(ConnectorComparison.LessThan, 0, "\"StartDate\" lt 2026-01-02")]
         public async Task 日付の列と日時の値は日付を0時の日時として比べる(ConnectorComparison comparison, int hour, string expected)
         {
             Assert.That(await Filter(Cmp("StartDate", comparison, new DateTime(2026, 1, 2, hour, 0, 0))), Is.EqualTo(expected));
         }
 
         //日付の列と時刻のある日時: 空でない行は「等しい」が偽。等しくない・否定つきの In は日付が空でない行だけ
-        [TestCase("ne", "StartDate ne null")]
-        [TestCase("notin", "StartDate ne null")]
+        [TestCase("ne", "\"StartDate\" ne null")]
+        [TestCase("notin", "\"StartDate\" ne null")]
         [TestCase("eq", null)]
         [TestCase("in", null)]
         public async Task 日付の列と時刻のある日時の比較は日付が空の行を返さない(string kind, string? expected)
@@ -452,14 +452,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var timed = new DateTime(2026, 1, 2, 9, 0, 0);
             var date = new DateTime(2026, 1, 3);
 
-            Assert.That(await Filter(And(Ne("StartDate", timed), Eq("Name", "x"))), Is.EqualTo("(StartDate ne null) and (Name eq 'x')"));
+            Assert.That(await Filter(And(Ne("StartDate", timed), Eq("Name", "x"))), Is.EqualTo("(\"StartDate\" ne null) and (\"Name\" eq 'x')"));
             //or の中: 等しいは偽なので消える
-            Assert.That(await Filter(Or(Eq("StartDate", timed), Eq("Name", "x"))), Is.EqualTo("Name eq 'x'"));
+            Assert.That(await Filter(Or(Eq("StartDate", timed), Eq("Name", "x"))), Is.EqualTo("\"Name\" eq 'x'"));
             //and の中: 等しいが偽なので全体が偽
             Assert.That((await BuildWhere(And(Eq("StartDate", timed), Eq("Name", "x")))).IsEmpty, Is.True);
             //In の一部だけが時刻入り
-            Assert.That(await Filter(In("StartDate", false, timed, date)), Is.EqualTo("StartDate eq 2026-01-03"));
-            Assert.That(await Filter(In("StartDate", true, timed, date)), Is.EqualTo("(StartDate ne null) and ((StartDate eq null) or not (StartDate eq 2026-01-03))"));
+            Assert.That(await Filter(In("StartDate", false, timed, date)), Is.EqualTo("\"StartDate\" eq 2026-01-03"));
+            Assert.That(await Filter(In("StartDate", true, timed, date)), Is.EqualTo("(\"StartDate\" ne null) and ((\"StartDate\" eq null) or not (\"StartDate\" eq 2026-01-03))"));
         }
 
         [TestCase("ne", true)]
@@ -483,14 +483,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var inSet = (InSetNode)read.Where!;
             Assert.That((inSet.Column, inSet.Source.Table, inSet.Source.Column), Is.EqualTo(("RegionCode", "Customer", "RegionCode")));
             var filter = OData.Fold(inSet.Source.Filter);
-            if (matchesNotNull) Assert.That(OData.Render(filter, true), Is.EqualTo("StartDate ne null"));
+            if (matchesNotNull) Assert.That(OData.Render(filter, true), Is.EqualTo("\"StartDate\" ne null"));
             else Assert.That(filter, Is.EqualTo(new ConstNode(false)));
         }
 
         [Test]
         public async Task 日時の列と日付の値は0時の日時として比べる()
         {
-            Assert.That(await Filter(Cmp("LastModified", ConnectorComparison.GreaterThanOrEqual, new DateOnly(2026, 1, 2))), Is.EqualTo("LastModified ge 2026-01-02T00:00:00Z"));
+            Assert.That(await Filter(Cmp("LastModified", ConnectorComparison.GreaterThanOrEqual, new DateOnly(2026, 1, 2))), Is.EqualTo("\"LastModified\" ge 2026-01-02T00:00:00Z"));
         }
 
         [Test]
@@ -506,9 +506,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 小数秒はあるときだけリテラルに出す()
         {
-            Assert.That(await Filter(Eq("LastModified", new DateTime(2026, 3, 4, 5, 6, 7, 250))), Is.EqualTo("LastModified eq 2026-03-04T05:06:07.25Z"));
-            Assert.That(await Filter(Eq("LastModified", new DateTime(2026, 3, 4, 5, 6, 7).AddTicks(1))), Is.EqualTo("LastModified eq 2026-03-04T05:06:07.0000001Z"));
-            Assert.That(await Filter(Cmp("OpenTime", ConnectorComparison.GreaterThanOrEqual, new TimeOnly(9, 5, 7, 500))), Is.EqualTo("OpenTime ge 09:05:07.5"));
+            Assert.That(await Filter(Eq("LastModified", new DateTime(2026, 3, 4, 5, 6, 7, 250))), Is.EqualTo("\"LastModified\" eq 2026-03-04T05:06:07.25Z"));
+            Assert.That(await Filter(Eq("LastModified", new DateTime(2026, 3, 4, 5, 6, 7).AddTicks(1))), Is.EqualTo("\"LastModified\" eq 2026-03-04T05:06:07.0000001Z"));
+            Assert.That(await Filter(Cmp("OpenTime", ConnectorComparison.GreaterThanOrEqual, new TimeOnly(9, 5, 7, 500))), Is.EqualTo("\"OpenTime\" ge 09:05:07.5"));
             //キー・結合の値も同じ書式
             Assert.That(OData.KeyText(new DateTime(2026, 3, 4, 5, 6, 7, 1)), Is.EqualTo("2026-03-04T05:06:07.001Z"));
             Assert.That(OData.LiteralFor(FileMakerColumnKind.Time, new TimeOnly(1, 2, 3, 40)), Is.EqualTo("01:02:03.04"));
@@ -528,7 +528,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 値はクエリ文字列としてURLエンコードする()
         {
             var read = await BuildWhere(Eq("Name", "a&b=c #日本"));
-            Assert.That(read.ToQuery(), Is.EqualTo("?$select=Name&$filter=Name%20eq%20%27a%26b%3Dc%20%23%E6%97%A5%E6%9C%AC%27"));
+            Assert.That(read.ToQuery(), Is.EqualTo("?$select=%22Name%22&$filter=%22Name%22%20eq%20%27a%26b%3Dc%20%23%E6%97%A5%E6%9C%AC%27"));
         }
 
         // ---------------------------------------------------------------- 結合先の列の条件と並び
@@ -545,7 +545,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var inSet = (InSetNode)read.Where!;
             Assert.That(inSet.Column, Is.EqualTo("RegionCode"));
             Assert.That((inSet.Source.Table, inSet.Source.Column), Is.EqualTo(("Region", "RegionCode")));
-            Assert.That(Render(inSet.Source.Filter), Is.EqualTo("RegionName eq 'x'"));
+            Assert.That(Render(inSet.Source.Filter), Is.EqualTo("\"RegionName\" eq 'x'"));
         }
 
         [Test]
@@ -555,7 +555,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             //結合先の行が無い行・値が空の行は返さない (集めた値との一致なので、結合先が無い行は合わない)
             var inSet = (InSetNode)read.Where!;
-            Assert.That(Render(inSet.Source.Filter), Is.EqualTo("(RegionName ne null) and (not (contains(RegionName,'x')))"));
+            Assert.That(Render(inSet.Source.Filter), Is.EqualTo("(\"RegionName\" ne null) and (not (contains(\"RegionName\",'x')))"));
         }
 
         [Test]
@@ -563,7 +563,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var read = await Build(JoinQuery(Ne("RegionName", "x", 0)));
 
-            Assert.That(Render(((InSetNode)read.Where!).Source.Filter), Is.EqualTo("(RegionName ne null) and (RegionName ne 'x')"));
+            Assert.That(Render(((InSetNode)read.Where!).Source.Filter), Is.EqualTo("(\"RegionName\" ne null) and (\"RegionName\" ne 'x')"));
         }
 
         [Test]
@@ -574,8 +574,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             //空 = 「値のある結合先」に一致しない (結合元が空・相手が無い行も入る)
             var not = (NotNode)isNull.Where!;
-            Assert.That(Render(((InSetNode)not.Child).Source.Filter), Is.EqualTo("RegionName ne null"));
-            Assert.That(Render(((InSetNode)isNotNull.Where!).Source.Filter), Is.EqualTo("RegionName ne null"));
+            Assert.That(Render(((InSetNode)not.Child).Source.Filter), Is.EqualTo("\"RegionName\" ne null"));
+            Assert.That(Render(((InSetNode)isNotNull.Where!).Source.Filter), Is.EqualTo("\"RegionName\" ne null"));
         }
 
         [Test]
@@ -587,7 +587,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That((region.Column, region.Source.Table, region.Source.Column), Is.EqualTo(("RegionCode", "Region", "RegionCode")));
             var country = (InSetNode)OData.Fold(region.Source.Filter);
             Assert.That((country.Column, country.Source.Table, country.Source.Column), Is.EqualTo(("CountryID", "Country", "CountryID")));
-            Assert.That(Render(country.Source.Filter), Is.EqualTo("contains(CountryName,'日本')"));
+            Assert.That(Render(country.Source.Filter), Is.EqualTo("contains(\"CountryName\",'日本')"));
         }
 
         [Test]
@@ -596,7 +596,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var read = await Build(JoinQuery(Or(Eq("Name", "a"), Eq("RegionName", "x", 0))));
 
             var or = (OrNode)read.Where!;
-            Assert.That(or.Children[0], Is.EqualTo(new TermNode("Name eq 'a'")));
+            Assert.That(or.Children[0], Is.EqualTo(new TermNode("\"Name\" eq 'a'")));
             Assert.That(or.Children[1], Is.InstanceOf<InSetNode>());
         }
 
@@ -612,7 +612,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(read.HasJoinedOrder, Is.True);
             Assert.That(read.Order, Is.EqualTo(new[] { new ODataOrder("j0", "RegionName", true), new ODataOrder("", "Name", false) }));
             //$orderby は主表の列だけ (メモリで並べるときは使わない)
-            Assert.That(read.OrderBy, Is.EqualTo(new[] { "Name", "CustomerID" }));
+            Assert.That(read.OrderBy, Is.EqualTo(new[] { "\"Name\"", "\"CustomerID\"" }));
             Assert.That(read.Joins[0].SelectColumns, Does.Contain("RegionName"));
         }
 
@@ -625,7 +625,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             var inSet = (InSetNode)read.Where!;
             Assert.That((inSet.Column, inSet.Source.Table, inSet.Source.Column), Is.EqualTo(("RegionCode", "Region", "RegionCode")));
-            Assert.That(Render(inSet.Source.Filter), Is.EqualTo("RegionName eq 'x'"));
+            Assert.That(Render(inSet.Source.Filter), Is.EqualTo("\"RegionName\" eq 'x'"));
         }
 
         [Test]
@@ -748,7 +748,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 typeof(ConnectorMeasureOrder), typeof(ConnectorGroupEmptyLastOrder), typeof(ConnectorGroupDisplayOrder), typeof(ConnectorGroupValueOrder),
             }));
             Assert.That(plan.Limit, Is.EqualTo(3));
-            Assert.That(Render(plan.Where!), Is.EqualTo("CreditLimit gt 5"));
+            Assert.That(Render(plan.Where!), Is.EqualTo("\"CreditLimit\" gt 5"));
             Assert.That(plan.Joins[0].SelectColumns, Is.EqualTo(new[] { "RegionCode", "RegionName" }));
         }
 
@@ -761,12 +761,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var apply = ODataExecutor.ApplyText(plan, new List<string> { "RegionCode" }, measures);
 
             //件数はキーの列の countdistinct (キーは重ならず空でない)
-            Assert.That(apply, Is.EqualTo("groupby((RegionCode),aggregate(CustomerID with countdistinct as clb_n,CreditLimit with sum as clb_m0,Name with countdistinct as clb_m1))"));
+            Assert.That(apply, Is.EqualTo("groupby((\"RegionCode\"),aggregate(\"CustomerID\" with countdistinct as clb_n,\"CreditLimit\" with sum as clb_m0,\"Name\" with countdistinct as clb_m1))"));
             //条件は $filter に書く (実物は $apply の filter(...) を断る)
             Assert.That(ODataExecutor.ApplyQuery(plan, OData.Fold(plan.Where!), new List<string> { "RegionCode" }, measures),
-                Is.EqualTo("?$filter=" + Escape("CreditLimit gt 5") + "&$apply=" + Escape(apply)));
+                Is.EqualTo("?$filter=" + Escape("\"CreditLimit\" gt 5") + "&$apply=" + Escape(apply)));
             var noGroup = ODataExecutor.ApplyText(plan, new List<string>(), new List<AggregateValue> { new(AggregateFunction.Avg, new AggregateColumn("", "顧客 名")) });
-            Assert.That(noGroup, Is.EqualTo("aggregate(CustomerID with countdistinct as clb_n,\"顧客 名\" with average as clb_m0)"));
+            Assert.That(noGroup, Is.EqualTo("aggregate(\"CustomerID\" with countdistinct as clb_n,\"顧客 名\" with average as clb_m0)"));
         }
 
         [Test]
@@ -777,8 +777,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             var query = ODataExecutor.ApplyQuery(plan, null, new List<string> { "RegionCode", "Name" }, measures);
 
-            Assert.That(query, Is.EqualTo("?$apply=" + Escape("groupby((RegionCode,Name),aggregate(CustomerID with countdistinct as clb_n,CreditLimit with sum as clb_m0,Name with countdistinct as clb_m1))")));
-            Assert.That(query, Does.Contain("$apply=groupby").And.Contain("RegionCode,Name").And.Not.Contain("filter").And.Not.Contain("%2C"));
+            Assert.That(query, Is.EqualTo("?$apply=" + Escape("groupby((\"RegionCode\",\"Name\"),aggregate(\"CustomerID\" with countdistinct as clb_n,\"CreditLimit\" with sum as clb_m0,\"Name\" with countdistinct as clb_m1))")));
+            Assert.That(query, Does.Contain("$apply=groupby").And.Contain("%22RegionCode%22,%22Name%22").And.Not.Contain("filter").And.Not.Contain("%2C"));
         }
 
         [Test]

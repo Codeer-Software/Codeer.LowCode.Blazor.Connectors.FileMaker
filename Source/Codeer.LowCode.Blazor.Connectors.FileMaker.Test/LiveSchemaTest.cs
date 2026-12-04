@@ -22,6 +22,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test;
 /// 実物の FileMaker Server の検証用のファイル (モックと同じ 7 つの表・値一覧・スクリプト・アカウントを設定したもの) に対するテスト。
 /// 接続先は <see cref="LiveEnv"/>。権限別のアカウントのパスワードは環境変数で渡す (無ければそのテストは飛ばす):
 /// CLB_FILEMAKER_TEST_SALES_PASSWORD (営業)・CLB_FILEMAKER_TEST_READONLY_PASSWORD (閲覧のみ)・CLB_FILEMAKER_TEST_NODATA_PASSWORD (OData なし)。
+/// 未検証の項目のテスト (LiveScriptAccountTest) は CLB_FILEMAKER_TEST_NOVALUELIST_PASSWORD (値一覧なし)・CLB_FILEMAKER_TEST_NOSCRIPT_PASSWORD (スクリプトなし)・
+/// CLB_FILEMAKER_TEST_PARTIAL_PASSWORD (一部の表)・CLB_FILEMAKER_TEST_MIXEDCASE_PASSWORD (MixedCase@Example.com)・CLB_FILEMAKER_TEST_INACTIVE_PASSWORD (無効) も使う。
 /// 実行ごとに一意なキーの行を作り、終わりに消す。
 /// </summary>
 [Explicit("専用の FileMaker Server が必要"), Category("Live"), NonParallelizable]

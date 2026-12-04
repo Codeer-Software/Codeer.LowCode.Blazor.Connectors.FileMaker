@@ -13,14 +13,18 @@
       {"value": "Prospect", "display": "見込み"},
       {"value": "Suspended", "display": "取引停止"}
     ],
-    "商品分類": ["紙", "筆記具", "ファイル", "事務用品", "事務機器"]
+    "商品分類": ["紙", "筆記具", "ファイル", "事務用品", "事務機器"],
+    // 名前に / ( ) のある値一覧 (システムの表を名前で読めない。値は $metadata の EnumType にある)
+    "区分 A/B (テスト)": ["A", "B", "C & D", "E/F"]
   },
   "scripts": {
     "CLBIdentity": {"action": "identity"},
     "CountOrders": {"action": "count", "table": "Orders", "field": "CustomerID"},
     "Echo": {"action": "echo"},
     "Ping": {"result": "pong"},
-    "FailScript": {"action": "error", "code": 3, "result": "このスクリプトは失敗します"}
+    "FailScript": {"action": "error", "code": 3, "result": "このスクリプトは失敗します"},
+    // 名前に ( ) & のあるスクリプト (名前では呼べず、$metadata の ID (FMSID:n) で呼ぶ)
+    "月次集計 (前月&当月)": {"result": "集計しました"}
   },
   "tables": {
     "Customers": {

@@ -8,6 +8,8 @@ using System.Text.Json;
 var builder = WebApplication.CreateBuilder(args);
 builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 if (string.IsNullOrEmpty(builder.Configuration["urls"])) builder.WebHost.UseUrls("http://localhost:5082");
+//オブジェクトフィールドの $value の Content-Disposition に、実物と同じく UTF-8 のバイトをそのまま書く (MockFileMaker.RawUtf8Header の文字を 1 文字 1 バイトで)
+builder.WebHost.ConfigureKestrel(o => o.ResponseHeaderEncodingSelector = _ => System.Text.Encoding.Latin1);
 
 var config = builder.Configuration;
 var dataPath = config["data"];

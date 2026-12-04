@@ -42,7 +42,7 @@ namespace FileMaker.Mock
     /// <summary>
     /// コネクターが送る形だけを読む再帰下降のパーサーと、SQLite の SQL への変換 (値は必ずパラメータ)。
     /// $filter: eq ne gt ge lt le / and or not / 括弧 / contains(field,'text') / null / 文字・数値・日付・時刻・タイムスタンプのリテラル。
-    /// 名前は素の ASCII 識別子か "..." 囲み。実物 26.0.3 で確かめた制限: 長さ 0 の文字のリテラル ('') は 400 / -1002・
+    /// 名前は素の ASCII 識別子か "..." 囲み ($select / $filter / $orderby / $apply のどこでも。Id・Count は囲まないと 400 / -1002)。実物 26.0.3 で確かめた制限: 長さ 0 の文字のリテラル ('') は 400 / -1002・
     /// タイムスタンプは Z で終わるものだけ (時差つき・Z なしは 400 / -1002)・contains の % _ はワイルドカードで \ はエスケープ・比較は大文字小文字などを区別する。
     /// </summary>
     internal static class MockODataQuery
@@ -59,6 +59,9 @@ namespace FileMaker.Mock
 
         static readonly HashSet<string> Operators = new(StringComparer.Ordinal) { "eq", "ne", "gt", "ge", "lt", "le" };
         static readonly HashSet<string> Reserved = new(StringComparer.Ordinal) { "eq", "ne", "gt", "ge", "lt", "le", "and", "or", "not", "null", "true", "false", "contains", "asc", "desc" };
+
+        /// <summary>囲まずに書けない名前 (実物 26.0.3 で確かめたもの。大文字小文字によらず 400 / -1002。ほかにもあるかは公開されていない)。</summary>
+        static readonly HashSet<string> UnquotableNames = new(StringComparer.OrdinalIgnoreCase) { "Id", "Count" };
 
         static List<Token> Tokenize(string text)
         {
@@ -207,6 +210,8 @@ namespace FileMaker.Mock
             {
                 var token = Next();
                 if (token.Kind == TokenKind.QuotedName) return token.Text;
+                //実物 26.0.3 は Id・Count (大文字小文字によらず) を囲まずに書くと予約語と読んで 400 / -1002。"..." で囲めば通る
+                if (token.Kind == TokenKind.Word && UnquotableNames.Contains(token.Text)) throw new MockODataException("-1002", $"Error: parse failure in URL at: '{token.Text}'");
                 if (token.Kind == TokenKind.Word && !Reserved.Contains(token.Text)) return token.Text;
                 throw Unexpected(token, "a field name");
             }

@@ -43,8 +43,10 @@ namespace FileMaker.Mock
         internal const string RowModIdName = "ROWMODID";
         internal const string RowModIdColumn = "__rowmodid";
 
-        internal MockField(string name, MockFieldType type, bool required, bool unique, string? calculation, string? systemColumn = null, string? valueList = null)
+        internal MockField(string name, MockFieldType type, bool required, bool unique, string? calculation, string? systemColumn = null, string? valueList = null, bool memberOfValueList = false, int? maxLength = null)
         {
+            MemberOfValueList = memberOfValueList;
+            MaxLength = maxLength;
             Name = name;
             Type = type;
             Required = required;
@@ -68,6 +70,12 @@ namespace FileMaker.Mock
 
         /// <summary>入力値の制限に使う値一覧の名前 ($metadata の com.filemaker.odata.EnumType の値)。無ければ null。</summary>
         public string? ValueList { get; }
+
+        /// <summary>入力値の制限「値一覧のメンバー」。値一覧に無い値の書き込みは 400 / 506 (実物 26.0.3)。値一覧を付けただけでは制限しない。</summary>
+        public bool MemberOfValueList { get; }
+
+        /// <summary>入力値の制限「最大文字数」。超える書き込みは 400 / 511 (実物 26.0.3)。null なら制限なし。</summary>
+        public int? MaxLength { get; }
 
         /// <summary>システムの列 (ROWID / ROWMODID) の SQLite の列名。普通のフィールドは null。</summary>
         internal string? SystemColumn { get; }
@@ -150,6 +158,10 @@ namespace FileMaker.Mock
         public string Password { get; init; } = string.Empty;
         /// <summary>権限セットの名前 (アカウントを返すスクリプトが返す)。</summary>
         public string PrivilegeSet { get; init; } = string.Empty;
+        /// <summary>スクリプトを実行できるか (false ならスクリプトは 200 + scriptResult.code 9。実物 26.0.3 の「スクリプトの実行」の権限が無いアカウント)。既定 true。</summary>
+        public bool CanRunScripts { get; init; } = true;
+        /// <summary>無効にしたアカウント (正しいパスワードでも 401 / 210)。既定 false。</summary>
+        public bool Inactive { get; init; }
     }
 
     /// <summary>値一覧 1 つ (システム表 FileMaker_ValueList_&lt;名前&gt; の行)。</summary>
@@ -257,8 +269,16 @@ namespace FileMaker.Mock
         {
             if (value.ValueKind != JsonValueKind.Object) throw Fail("accounts の要素は { \"user\": ..., \"password\": ..., \"privilegeSet\": ... } にしてください。");
             string? user = null, password = null, privilegeSet = null;
+            bool canRunScripts = true, inactive = false;
             foreach (var a in value.EnumerateObject())
             {
+                if (a.Name is "canRunScripts" or "inactive")
+                {
+                    if (a.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw Fail($"accounts の {a.Name} は true / false にしてください。");
+                    if (a.Name == "canRunScripts") canRunScripts = a.Value.GetBoolean();
+                    else inactive = a.Value.GetBoolean();
+                    continue;
+                }
                 if (a.Value.ValueKind != JsonValueKind.String) throw Fail($"accounts の {a.Name} は文字列にしてください。");
                 switch (a.Name)
                 {
@@ -269,7 +289,7 @@ namespace FileMaker.Mock
                 }
             }
             if (string.IsNullOrEmpty(user) || password == null) throw Fail("accounts の要素には user と password が要ります。");
-            return new MockAccount { User = user, Password = password, PrivilegeSet = privilegeSet ?? string.Empty };
+            return new MockAccount { User = user, Password = password, PrivilegeSet = privilegeSet ?? string.Empty, CanRunScripts = canRunScripts, Inactive = inactive };
         }
 
         static MockValueList ReadValueList(string name, JsonElement value)
@@ -301,7 +321,8 @@ namespace FileMaker.Mock
 
         static MockScript ReadScript(string name, JsonElement value)
         {
-            if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(new[] { '/', '(', ')', '\'', '"', '?', '#', '$' }) >= 0) throw Fail($"スクリプト名 '{name}' に使えない文字があります。");
+            //( ) / & は使える (名前では呼べず、$metadata の ID で呼ぶ = 実物 26.0.3)
+            if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(new[] { '\'', '"', '?', '#', '$' }) >= 0 || name.StartsWith("FMSID:", StringComparison.Ordinal)) throw Fail($"スクリプト名 '{name}' に使えない文字があります。");
             if (value.ValueKind != JsonValueKind.Object) throw Fail($"スクリプト '{name}' の定義はオブジェクトにしてください。");
             var action = MockScriptAction.Result;
             string? result = null, table = null, field = null;
@@ -437,6 +458,8 @@ namespace FileMaker.Mock
             var unique = false;
             string? calculation = null;
             string? valueList = null;
+            var memberOfValueList = false;
+            int? maxLength = null;
             if (value.ValueKind == JsonValueKind.String) typeName = value.GetString();
             else if (value.ValueKind == JsonValueKind.Object)
             {
@@ -447,6 +470,12 @@ namespace FileMaker.Mock
                         case "type": typeName = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : null; break;
                         case "required": required = p.Value.ValueKind == JsonValueKind.True; break;
                         case "unique": unique = p.Value.ValueKind == JsonValueKind.True; break;
+                        case "memberOfValueList": memberOfValueList = p.Value.ValueKind == JsonValueKind.True; break;
+                        case "maxLength":
+                            if (p.Value.ValueKind != JsonValueKind.Number || !p.Value.TryGetInt32(out var length) || length <= 0)
+                                throw Fail($"表 '{table}' のフィールド '{name}' の maxLength は 1 以上の整数にしてください。");
+                            maxLength = length;
+                            break;
                         case "calculation":
                             if (p.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(p.Value.GetString()))
                                 throw Fail($"表 '{table}' のフィールド '{name}' の calculation は空でない文字列 (SQLite の式) にしてください。");
@@ -474,7 +503,9 @@ namespace FileMaker.Mock
             if (type == MockFieldType.Container && (calculation != null || unique || valueList != null))
                 throw Fail($"表 '{table}' のオブジェクトフィールド '{name}' に calculation / unique / valueList は付けられません。");
             if (calculation != null && (required || unique)) throw Fail($"表 '{table}' の計算フィールド '{name}' に required / unique は付けられません。");
-            return new MockField(name, type, required, unique, calculation, null, valueList);
+            if (memberOfValueList && valueList == null) throw Fail($"表 '{table}' のフィールド '{name}' の memberOfValueList には valueList が要ります。");
+            if (maxLength != null && type != MockFieldType.Text) throw Fail($"表 '{table}' のフィールド '{name}' の maxLength はテキストのフィールドにだけ付けられます。");
+            return new MockField(name, type, required, unique, calculation, null, valueList, memberOfValueList, maxLength);
         }
     }
 }

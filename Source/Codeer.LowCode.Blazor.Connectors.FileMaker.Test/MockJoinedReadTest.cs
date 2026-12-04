@@ -70,7 +70,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(ids, Is.EqualTo(expected));
             //顧客を条件で読んで会社コードを集め、受注は会社コードの一致で読む
             Assert.That(_h.ListRequests("Customers").First().Query["$filter"], Does.StartWith("contains(\"会社名\","));
-            Assert.That(_h.ListRequests("Orders").Single().Query["$filter"], Does.Contain("CustomerID eq '"));
+            Assert.That(_h.ListRequests("Orders").Single().Query["$filter"], Does.Contain("\"CustomerID\" eq '"));
         }
 
         [Test]
@@ -139,8 +139,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(expected, Is.Not.Empty);
             Assert.That(ids, Is.EquivalentTo(expected));
             //顧客 → 受注 → 明細の順に値を集める
-            Assert.That(h.ListRequests("Orders").First().Query["$filter"], Does.Contain("CustomerID eq '"));
-            Assert.That(h.ListRequests("OrderLines").Single().Query["$filter"], Does.Contain("OrderID eq "));
+            Assert.That(h.ListRequests("Orders").First().Query["$filter"], Does.Contain("\"CustomerID\" eq '"));
+            Assert.That(h.ListRequests("OrderLines").Single().Query["$filter"], Does.Contain("\"OrderID\" eq "));
         }
 
         // ---------------------------------------------------------------- 結合先の列での並び

@@ -20,6 +20,9 @@ namespace FileMaker.Mock
         public string? IfMatch { get; init; }
         public string? Accept { get; init; }
 
+        /// <summary>本文の Content-Type ヘッダー (無ければ null)。数字の列に文字の数を受け付けるか (IEEE754Compatible=true) を見る。</summary>
+        public string? ContentType { get; init; }
+
         /// <summary>scheme://host[:port][/pathbase]。nextLink・Location・@odata.context の絶対 URL に使う。</summary>
         public string BaseUrl { get; init; } = "http://localhost";
     }
@@ -61,6 +64,9 @@ namespace FileMaker.Mock
 
         /// <summary>Accept ヘッダー (無ければ null)。</summary>
         public string? Accept { get; init; }
+
+        /// <summary>本文の Content-Type ヘッダー (無ければ null)。</summary>
+        public string? ContentType { get; init; }
 
         public override string ToString() => $"{Method} {PathAndQuery}";
     }

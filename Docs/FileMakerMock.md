@@ -32,7 +32,7 @@ dotnet run --project Source/FileMaker.Mock -- --urls http://localhost:5090 --dat
 | `--data` | 表の定義と初期データのファイル。既定はモックに付いている `mock-data.json` (架空のサンプル) |
 | `--database` | ファイル名 (URL の `{db}`)。既定はデータのファイルの `database` (付属のものは `Sales`) |
 | `--user` / `--password` | Basic 認証のアカウント。既定はデータのファイルの `account` (付属のものは `mock_user` / `mock-password`) |
-| `--max-page-size` | 1 回の応答で返す行数の上限 (既定 10000)。超える分は `@odata.nextLink` で返します |
+| `--max-page-size` | 1 回の応答で返す行数の上限 (既定 10000)。超える分は `@nextLink` で返します |
 
 終了は Ctrl+C です。
 
@@ -106,30 +106,39 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 | `GET /` | ファイルの一覧 (`Database` 1 つ) |
 | `GET /{db}` | 表の一覧 (`{"value":[{"name","kind":"EntitySet","url"}]}`) |
 | `GET /{db}/$metadata` | EDMX (XML)。下記 |
-| `GET /{db}/{表}` | `$filter` / `$select` / `$orderby` / `$top` / `$skip` / `$count=true`。`{"@odata.context", "@odata.count" (指定時だけ), "value":[...], "@odata.nextLink" (続きがあるとき)}` |
-| `GET /{db}/{表}?[$filter=...&]$apply=...` | 集計 (下記)。`{"@odata.context", "value":[{軸のフィールド..., "別名@type": 型, 別名: 値}]}`。ページに分けない |
+| `GET /{db}/{表}` | `$filter` / `$select` / `$orderby` / `$top` / `$skip` / `$skiptoken` / `$count=true`。`{"@odata.context", "@count" (指定時だけ), "value":[...], "@nextLink" (続きがあるとき)}` |
+| `GET /{db}/{表}?[$filter=...&]$apply=...` | 集計 (下記)。`{"@odata.context", "value":[{軸のフィールド..., "別名@type": 型, 別名: 値}]}`。1 回に 10,000 組まで (続きのリンクは付けない)。`$orderby` (軸か別名)・`$top`・`$skip` を集計の結果に当てる |
 | `GET /{db}/{表}/$count` | 件数だけ (`$filter` 可)。200・`text/plain`・本文は数字 (例 `12`)。`Accept` に `text/plain` があると 400・`406` (実物 26.0.3 で確認) |
 | `GET /{db}/{表}(キー)` | 1 行 (`$select` 可)。無ければ 404 |
-| `GET /{db}/{表}(キー)/{オブジェクトフィールド}/$value` | オブジェクトフィールドの中身。200 + バイト列 (`Content-Type` は保存した種類・`Content-Disposition` なし)。空なら 204、行が無ければ 404、オブジェクトでないフィールドは 400。`Accept` が `application/octet-stream` だけなら中身でなくファイル名を `text/plain` で返します |
+| `GET /{db}/{表}(キー)/{オブジェクトフィールド}/$value` | オブジェクトフィールドの中身。200 + バイト列 (`Content-Type` は保存した種類・`Content-Disposition: attachment; filename="名前"`。名前は UTF-8 のバイトをそのままヘッダーに入れる = 実物 26.0.3 と同じ)。空なら 204、行が無ければ 404、オブジェクトでないフィールドは 400。`Accept` が `application/octet-stream` だけなら中身でなくファイル名を `text/plain` で返します |
 | `POST /{db}/{表}` | 作成。201 + 作った行 + `Location` (主キーのある表は `{表}(キー)`、主キーの無い表は `{表}(ROWID=n)`)。`Prefer: return=minimal` なら 204・本文なし + `Preference-Applied: return=minimal` + `Location` / `OData-EntityId` (主キーのある表でも `{表}(ROWID=n)`)。`Prefer` なしの 201 + 本文 + `{表}('キー')` の Location と、minimal の 204 + `preference-applied` + `{表}(ROWID=n)` の Location は実物 26.0.3 で確認 |
 | `PATCH /{db}/{表}(キー)` | 送ったフィールドだけ更新。200 + 更新後の行 (`return=minimal` なら 204)。行が無いときは下記 |
-| `PATCH /{db}/{表}?$filter=...` | 条件に合う行を全部更新。200 + ヘッダー `fmodata.affected_rows: n` (0 件でも 200 で、行は作らない)。本文は返さない。`ETag` は返さず、`If-Match` は見ない (実物 26.0.3 で確認。実物の本文は `{"@context": ..., "value": []}` (コネクターは読まない)。途中で失敗したときに戻るかは未確認)。コネクターは楽観ロック・論理削除の条件が付いた更新にこれを使います |
+| `PATCH /{db}/{表}?$filter=...` | 条件に合う行を全部更新。200 + ヘッダー `fmodata.affected_rows: n` (0 件でも 200 で、行は作らない) + 本文 `{"@context": ..., "value": [...]}` (更新した行のうち、更新後も条件に合う行。条件のフィールドを書き換えたときや 0 件なら空の配列)。`ETag` は返さず、`If-Match` は見ない (どれも実物 26.0.3 で確認。途中で失敗したときに戻るかは未確認)。コネクターは楽観ロック・論理削除の条件が付いた更新にこれを使います (本文は読まない) |
 | `DELETE /{db}/{表}(キー)` | 204。無ければ 404 (`-1023`。実物 26.0.3 で確認) |
 | `DELETE /{db}/{表}?$filter=...` | 条件に合う行を全部消す。204 + ヘッダー `fmodata.affected_rows: n` (0 件でも 204)。`If-Match` は見ない (実物 26.0.3 で確認) |
-| `POST /{db}/Script.{スクリプト名}` | スクリプトの実行 (下記)。200 + `{"scriptResult":{"code": 数値, "resultParameter": 文字}}` |
+| `POST /{db}/Script.{スクリプト名}` / `POST /{db}/Script.FMSID:n` | スクリプトの実行 (下記)。200 + `{"scriptResult":{"code": 数値, "resultParameter": 文字}}` |
 | `GET /{db}/FileMaker_ValueLists` | 値一覧の一覧 (下記) |
 | `GET /{db}/FileMaker_ValueList_{値一覧の名前}` | 値一覧の値 (下記) |
 
 - キーは、文字なら `Customers('C-001')` (`'` は `''`)、数字なら `Orders(1001)`。どの表も `Orders(ROWID=3)` の形で ROWID でも指せます。主キーの無い表は ROWID の数字だけ (`AuditLog(3)`) でも指せます
 - PATCH で行が無いとき: `If-Match` が無ければ、URL のキー (主キーの表) と本文の値で**新しい行を作り** 201 + 作った行 + `Location` を返します。`If-Match: *` があれば 404 (`code` は `-1023`) で、行は作りません (どちらも実物 26.0.3 で確認)。キーを指す PATCH の `*` 以外の `If-Match` は 400 です (コネクターは `*` しか送りません)
 - 更新するたびに、その行の ROWMODID が 1 増えます (作ったときは 0)
-- `$top` が無いとき、または `--max-page-size` より大きいときは、上限の行数で切って `@odata.nextLink` (絶対 URL。`$skip` を進め、`$top` があれば残りの数にしたもの) を返します
+- `$top` が無いとき、または `--max-page-size` より大きいときは、上限の行数で切って `@nextLink` (絶対 URL。`$skiptoken` に次の位置を書き、`$top` があれば残りの数にしたもの) を返します (実物 26.0.3 は 1 回 10,000 行で、`@nextLink` と `$skiptoken`)
 - `$count=true` の件数は `$filter` を当てたあと・`$top` / `$skip` の前の数です
 - `$orderby` の同じ値の行は作った順に並びます (毎回同じ順)。`$orderby` が無ければ作った順です
 - オブジェクトフィールドは既定の応答 (`$select` なし・作成と更新の応答) に入りません。`$select` / `$filter` / `$orderby` / `$apply` に書くと 400 です
 - オブジェクトフィールドへの書き込みは、作成・更新の JSON に Base64 の文字で書き、ファイル名と種類を注釈 `フィールド@com.filemaker.odata.Filename` / `フィールド@com.filemaker.odata.ContentType` で添えます。
-  名前が無ければ `Untitled.png`、種類が無ければ中身の先頭 (PNG・JPEG・GIF・TIFF・PDF。ほかは `application/octet-stream`) で決めます。`null` で空にします。
+  種類が無ければ中身の先頭 (PNG・JPEG・GIF・TIFF・PDF) で決め、そのどれでもなければ **Base64 の文字そのものを `text/plain; charset=utf-8` の中身として保存し、名前もその文字** にします。
+  種類を `application/octet-stream` と指定しても、名前が `.txt` (大文字小文字を問わない) なら `text/plain; charset=utf-8` で保存します (`.bin` などは指定のまま)。
+  名前が無ければ `Untitled.txt` (種類が `text/...`) / `Untitled.png` (ほか)。`null` で空にします。
+  ファイル名の `%XX` は 1 回だけ戻します (`a%20b.txt` → `a b.txt`・`x%25y%2520z.txt` → `x%y%20z.txt`・`p%2Bq+r.txt` → `p+q+r.txt`・`%27` → `'`・`%E3%83%A1%E3%83%A2.txt` → `メモ.txt` (UTF-8))。
+  正しくない `%` (`bad%ZZ%.txt`・`100%.txt`) はそのままです。符号化していない `/` はパスの区切りとして扱い、最後の `/` より後ろだけを名前にします (`d/e/f.txt` → `f.txt`)。
+  戻した後の `"` と `\` は `_`、`/` (`%2F`) は `-` にします (`"` と `\` は `%22` / `%5C` で送っても同じ)。
+  符号化していない `'` があると 400 (`8310` "An internal data formatting error occurred (1)") です (どれも実物 26.0.3 で確認)。
   `""`・読めない Base64・ほかの注釈・オブジェクトでないフィールドの注釈・値の無い注釈は 400 です
+- 数字のフィールドへの書き込み: JSON の数値は、整数はそのまま・整数でない値は**有効数字 6 桁に丸めて**持ちます (`1234567.5` → `1234570`)。
+  本文の `Content-Type` に `IEEE754Compatible=true` があれば文字の数 (`"1234567.5"`) を受け付け、桁を落とさずに持ちます。無ければ文字は 400 (`8309` "Incompatible types in assignment.")。数として読めない文字も `8309` です (どれも実物 26.0.3 で確認)
+- ほかの利用者が編集中の行 (テストから `LockRow(表, キー)` で仕込む。`UnlockRow` で解く): キーを指す PATCH・条件つきの PATCH・DELETE は 400 (`301` "(301): Record is locked by another user")、読み出しは通ります (実物 26.0.3 で確認)
 
 `$apply` で受け付けるのはコネクターが送る形だけです: `groupby((f1,f2,...),aggregate(...))` か `aggregate(...)`。
 `aggregate` の中は `f with 関数 as 別名` をカンマで並べたもので、関数は `sum` / `min` / `max` / `average` / `countdistinct` (`sum` / `average` は数字のフィールドだけ)。
@@ -140,6 +149,8 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 
 スクリプトの実行:
 
+- スクリプトは名前 (`Script.名前`) か、`$metadata` の ID (`Script.FMSID:n`。定義の順に 1, 2, ...) で指します。名前に `(` `)` `/` `&` があると名前では呼べず、400 (`-1002` "Error: parse failure in URL at: ')'" = 最初に当たった記号) です (ID なら呼べる。実物 26.0.3 で確認)
+- スクリプトを実行できないアカウント (`accounts` の `"canRunScripts": false`) は、HTTP 200 で `code` 9 です (実物 26.0.3 で確認)
 - 本文は空か、`{"scriptParameterValue": 値}` だけ (値は文字・数値・JSON のオブジェクト)。ほかの形は 400 (`960`)。知らないスクリプトは 404 (`-1029` "Script '名前' not found"。実物 26.0.3 で確認)
 - スクリプトがすることはデータのファイルの `scripts` で決めます (下の「データのファイル」)。スクリプトがエラーで終わる (`error`) ときも HTTP は 200 で、`code` が 0 以外になります
 - 書いたあとの障害 (`FailAfterWrite` / `DisconnectAfterWrite`) はスクリプトの実行にも使われます (スクリプトは実行したうえで、応答をエラーにする・切る)
@@ -150,7 +161,8 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 - `FileMaker_ValueLists`: 1 行が 1 つの値一覧。`ValueListName`・`ValueListId`・`Source` (`"Custom"`)・`ModCount`
 - `FileMaker_ValueList_{名前}`: 1 行が 1 つの値。`FirstValues` (値)・`SecondValues` (表示。無ければ空欄)
 - `PublishValueLists` が false のときは、どちらも 404 (`-1020`。表が無い) です。同じ名前の普通の表があれば、そちらを返します
-- `$metadata` では、値一覧が付いたフィールドに注釈 `com.filemaker.odata.EnumType` (値一覧の名前) を付けます
+- 名前に `(` `)` `/` `&` のある値一覧は `FileMaker_ValueList_{名前}` を名前で指せず、400 (`-1002`) です (実物 26.0.3 で確認)
+- `$metadata` では、値一覧が付いたフィールドに注釈 `com.filemaker.odata.EnumType` (値一覧の名前) を付け、値一覧ごとに `<EnumType Name="名前"><Member Name="値"/>...</EnumType>` (値だけ。表示は出ない) を出します (実物 26.0.3 の形)
 
 `$filter` で受け付けるのは次だけです。これ以外 (`startswith` などの関数・`in`・`true` / `false`・算術・`$expand` / `$search` など) は 400 で拒否します。
 
@@ -164,9 +176,9 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 - リテラル: 文字 `'...'` (`'` は `''`)・数値 `12` / `-3.5`・日付 `2026-01-31`・時刻 `09:30:00`・タイムスタンプ `2026-01-31T09:30:00Z` (小数秒も可)。
   実物 26.0.3 と同じく、長さ 0 の文字 `''` は 400 (`-1002` "Error: parse failure in URL at: ..."。`contains(f,'')` も)、タイムスタンプは `Z` で終わるものだけで、時差つき (`+09:00`)・`Z` なしは 400 (`-1002`)。
   タイムスタンプのフィールドと日付だけのリテラル (`2026-01-31`) は実物で通るので通します (比べ方は未確認。モックは 0:00 の日時として比べる)
-- フィールド名: 英数字と `_` だけの名前はそのまま、それ以外 (日本語・空白など) は `"会社名"` のように `"` で囲む。`$select` / `$orderby` も同じ
+- フィールド名: `"会社名"` のように `"` で囲めばどの名前も書けます (コネクターはいつも囲む)。英数字と `_` だけの名前は囲まなくても通りますが、`Id` と `Count` (大文字小文字を問わない) は囲まないと 400 (`-1002` "Error: parse failure in URL at: '名前'") です (実物 26.0.3 で確認)。`$select` / `$orderby` / `$apply` も同じ
 - URL の符号化: `$select` / `$orderby` / `$filter` / `$apply` の区切りのカンマ・日時の値のコロンを `%2C` / `%3A` に符号化すると 400 です (`$select` / `$orderby` のカンマは `8309` (カンマごと 1 つの名前と読む)、関数の引数のカンマ・日時のコロンは `-1002`)。
-  文字の値 (`'...'`) と `"..."` で囲んだ名前の中は符号化しても通ります (実物 26.0.3 で確認)。モックの `@odata.nextLink` もカンマとコロンを符号化しません (実物の nextLink の綴りは未確認)
+  文字の値 (`'...'`) と `"..."` で囲んだ名前の中は符号化しても通ります (実物 26.0.3 で確認)。モックの `@nextLink` もカンマとコロンを符号化しません (実物の nextLink の綴りは未確認)
 - 空欄の比較は SQL と同じ意味です (`Status ne 'Active'` と `not (Status eq 'Active')` は Status が空欄の行を返さない。実物 26.0.3 で確認)
 - 項の数: `or` / `and` をいくつ並べても受け付けます (長さの上限は URL の 8,176 バイトだけ)。モックは同じ演算子の並びを SQLite の 1 つの括弧に平らにして渡します (入れ子の括弧にすると、値の多い `or` で SQLite が `parser stack overflow` で断るため)。実物に項の数の上限があるかは確かめていません (230 個の `or` が通ることは確認済み)
 - 比較・並びは文字コード順 (大文字小文字・全角半角・ひらがなカタカナを区別する) で、並びで空欄は昇順の最初・降順の最後です (実物 26.0.3 で確認)
@@ -198,10 +210,20 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
     <!-- 主キーの無い表は Key を書かない -->
     ...
   </EntityType>
+  <EnumType Name="商品分類">
+    <Member Name="紙" />
+    ...
+  </EnumType>
+  <Action Name="Script.Ping">
+    <Parameter Name="scriptParameterValue" Type="Edm.String" />
+    <ReturnType Type="Edm.String" />
+    <Annotation Term="com.filemaker.odata.ScriptID" String="FMSID:4" />
+  </Action>
   <EntityContainer Name="Sales.fmp12">
     <EntitySet Name="Orders" EntityType="com.filemaker.odata.Sales.fmp12.Orders_">
       <Annotation Term="Org.OData.Core.V1.ResourcePath" String="Orders" />
     </EntitySet>
+    <ActionImport Name="Script.Ping" Action="com.filemaker.odata.Sales.fmp12.Script.Ping " />
   </EntityContainer>
 </Schema>
 ```
@@ -216,20 +238,26 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 | HTTP | code | いつ | 実物 |
 |---|---|---|---|
 | 401 | `212` | 認証に失敗した (`WWW-Authenticate: Basic` つき。どのアカウントにも合わない・パスワードが違う)。message は `(212): Invalid account/password` | ✓ |
+| 401 | `210` | 無効にしたアカウント (`"inactive": true`)。正しいパスワードでも | ✓ |
+| 400 | `301` | ほかの利用者が編集中の行への書き込み (`(301): Record is locked by another user`) | ✓ |
 | 404 | `-1029` | スクリプトが無い (`Script '名前' not found`) | ✓ |
 | 501 | `802` | ファイル (`{db}`) が無い (`(802): Unable to open file`)。`$metadata` では XML `<m:error xmlns:m="http://docs.oasis-open.org/odata/ns/metadata"><m:code>802</m:code><m:message>...</m:message></m:error>` | ✓ |
 | 404 | `-1020` | 表が無い (`Table '名前' not defined in database`) | ✓ |
 | 404 | `101` | キーの行が無い (GET) | |
 | 404 | `-1023` | `If-Match: *` を付けた PATCH と、DELETE で、キーの行が無い (`Specified record to be updated not found` / `... deleted not found`) | ✓ |
 | 400 | `8309` | 知らないフィールド (`$filter` / `$select` / `$orderby` / `$apply`。`The field named '名前' does not exist in a specified table (9)`)・`$select` / `$orderby` の区切りのカンマを `%2C` にした | ✓ |
-| 400 | `-1002` | URL の構文の誤り: 長さ 0 の文字のリテラル・`$apply` の `filter(...)`・`count` / `$count` の集計・時差つきや `Z` の無いタイムスタンプ・関数の引数のカンマや日時のコロンを `%2C` / `%3A` にした | ✓ |
+| 400 | `-1002` | URL の構文の誤り: 長さ 0 の文字のリテラル・`$apply` の `filter(...)`・`count` / `$count` の集計・時差つきや `Z` の無いタイムスタンプ・関数の引数のカンマや日時のコロンを `%2C` / `%3A` にした・囲まない `Id` / `Count`・名前に `(` `)` `/` `&` のあるスクリプトと値一覧の表を名前で指した | ✓ |
 | 414 | (本文は HTML) | パス + 問い合わせが 8,176 バイトを超える | ✓ |
 | 400 | `102` | 知らないフィールド (作成・更新の本文) | |
 | 400 | `960` | 対応していない構文・クエリ・パス、JSON の誤り、キーの型の違い、キーを指す PATCH の `*` 以外の `If-Match` | |
 | 400 | `201` | 計算フィールド・ROWID・ROWMODID に書こうとした | |
-| 400 | `509` | 必須のフィールドが空欄 | |
-| 400 | `504` | 一意のフィールドの値が重なる | |
-| 400 | `500` / `501` / `502` | 型の合わない値 (日付とタイムスタンプ / 時刻 / 数字) | |
+| 400 | `509` | 作成で必須のフィールドが空欄 | ✓ |
+| 400 | `8309` | 更新で必須のフィールドを空欄 (`null`・`""`) にした・数字のフィールドに数でない値 / `IEEE754Compatible` の無い文字 (`Incompatible types in assignment.`) | ✓ |
+| 400 | `504` | 一意のフィールドの値が重なる (主キーの重複も) | ✓ |
+| 400 | `506` | 入力値の制限「値一覧のメンバー」(`"memberOfValueList": true`) で値一覧に無い値 (大文字小文字も区別) | ✓ |
+| 400 | `511` | 入力値の制限「最大文字数」(`"maxLength": n`) を超える | ✓ |
+| 400 | `8310` | オブジェクトのファイル名に符号化していない `'` がある (`An internal data formatting error occurred (1)`。`%27` なら通る) | ✓ |
+| 400 | `500` / `501` | 型の合わない値 (日付とタイムスタンプ / 時刻) | |
 | 405 | `960` | 対応していないメソッド (PUT など) | |
 
 ## データのファイル (mock-data.json)
@@ -239,7 +267,9 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
   "database": "Sales",
   "account": { "user": "mock_user", "password": "mock-password", "privilegeSet": "[Full Access]" },
   "accounts": [
-    { "user": "taro.yamada@example.com", "password": "taro-password", "privilegeSet": "営業" }
+    { "user": "taro.yamada@example.com", "password": "taro-password", "privilegeSet": "営業" },
+    { "user": "noscript@example.com", "password": "mock-noscript", "canRunScripts": false },
+    { "user": "inactive@example.com", "password": "mock-inactive", "inactive": true }
   ],
   "maxPageSize": 10000,
   "valueLists": {
@@ -275,10 +305,12 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 ```
 
 - `tables` のキーが表名 (EntitySet 名)、`fields` のキーがフィールド名 (日本語・空白も可。`"` は使えない。`ROWID` / `ROWMODID` と `__` で始まる名前は使えない)
-- フィールドは `{ "type", "required", "unique", "calculation", "valueList" }` か、種類だけを `"text"` のように書く。`valueList` はフィールドに付ける値一覧の名前 (`valueLists` にあるもの)
-- `accounts`: 接続のアカウント (`account`) のほかに入れるアカウント。どのアカウントでも読み書きでき、アクセス権の違いはありません。`privilegeSet` は省略すると `[Full Access]`
+- フィールドは `{ "type", "required", "unique", "calculation", "valueList", "memberOfValueList", "maxLength" }` か、種類だけを `"text"` のように書く。`valueList` はフィールドに付ける値一覧の名前 (`valueLists` にあるもの)。
+  値一覧を付けただけでは値を制限しません。`"memberOfValueList": true` で入力値の制限「値一覧のメンバー」(外れると `506`)、`"maxLength": n` (テキストだけ) で「最大文字数」(超えると `511`) になります
+- `accounts`: 接続のアカウント (`account`) のほかに入れるアカウント。どのアカウントでも読み書きでき、アクセス権の違いはありません。`privilegeSet` は省略すると `[Full Access]`。
+  `"canRunScripts": false` でスクリプトを実行できない (`code` 9)、`"inactive": true` で無効 (401 / `210`) のアカウントにできます (テストからは `Accounts` に `MockAccount` を足しても同じ)
 - `valueLists`: 値一覧の名前 → 値の並び。値は `"値"` か `{ "value": "値", "display": "表示" }`
-- `scripts`: スクリプトの名前 → することの設定
+- `scripts`: スクリプトの名前 → することの設定。名前に `(` `)` `/` `&` があれば `$metadata` の ID でしか呼べません (`'` `"` `?` `#` `$` は使えない)
 
 | `action` | すること (`resultParameter` に返すもの) |
 |---|---|
@@ -296,7 +328,7 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 | type | OData の型 | 値の書き方 (rows と要求の本文) |
 |---|---|---|
 | `text` | `Edm.String` | `"文字"`。`""` は空欄 (null) として持つ |
-| `number` | `Edm.Decimal` | `12` / `12.5` (JSON の数値。文字列は不可) |
+| `number` | `Edm.Decimal` | `12` / `12.5` (JSON の数値)。要求の本文では、整数でない値は有効数字 6 桁に丸めます。`Content-Type` に `IEEE754Compatible=true` があれば `"12.5"` (文字の数) も書けます |
 | `date` | `Edm.Date` | `"2026-03-04"` |
 | `time` | `Edm.TimeOfDay` | `"09:30:00"` |
 | `timestamp` | `Edm.DateTimeOffset` | `"2026-03-04T05:06:07Z"`。`+09:00` のような時差が付いても、時差は捨てて壁時計の値 (05:06:07) で持ちます。応答はいつも `Z` を付けて返します |
@@ -314,7 +346,8 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 | `AuditLog` | 12 | なし (ROWID) | `EventTime` (タイムスタンプ・必須)・`Action` (必須)・`TableName`・`RecordKey`・`StaffID` |
 
 アカウントは接続用の `mock_user` / `mock-password` (権限セット `[Full Access]`) のほかに、ログインを試すための `taro.yamada@example.com` / `taro-password` (`営業`) と `hanako.sato@example.com` / `hanako-password` (`閲覧のみ`) があります (どれも架空のものです)。
-値一覧は `顧客ステータス` (値と表示) と `商品分類` (値だけ)、スクリプトは `CLBIdentity` (identity)・`CountOrders` (受注の件数。引数は顧客コード)・`Echo`・`Ping` (`pong` を返す)・`FailScript` (エラー 3) です。
+値一覧は `顧客ステータス` (値と表示)・`商品分類` (値だけ)・`区分 A/B (テスト)` (名前に記号。システムの表を名前で読めない)、
+スクリプトは `CLBIdentity` (identity)・`CountOrders` (受注の件数。引数は顧客コード)・`Echo`・`Ping` (`pong` を返す)・`FailScript` (エラー 3)・`月次集計 (前月&当月)` (名前に記号。ID `FMSID:6` でしか呼べない) です。
 
 検索・並び・ページングを試しやすいよう、空欄の値・同じ値の行 (都道府県・状態)・`'` を含む値 (`Customers` の `会社名`)・論理削除済みの行 (`Orders` の `Deleted` = 1) を混ぜてあります。
 
@@ -329,28 +362,30 @@ TestServer (`Microsoft.AspNetCore.TestHost`) で立てると、モックが接�
 - **文字の比較と並び**: `eq` / `contains` / 範囲の比較が大文字小文字・全角半角・ひらがなカタカナを区別すること、並びが文字コード順であること、`contains` の `%` `_` `\` の意味は実物 26.0.3 で確かめました。
   FileMaker の比較・並びはフィールドの索引の言語 (照合順序) に従うとされているので、索引の言語を変えたフィールドでは違うことがあります。`contains` の末尾の `\` の意味は確かめていません (モックは文字として扱います)
 - **空欄**: 空欄の比較は SQL と同じ意味 (`ne` と `not (f eq ...)` は空欄の行を返さない)、並びで空欄は昇順の最初・降順の最後、書き込みの `""` は空欄として持つ、`$filter` の `''` は 400 (`-1002`) で、どれも実物 26.0.3 で確かめました
-- **数字**: 内部では整数か倍精度の浮動小数点数で持つので、桁の多い値・小数の計算は FileMaker と違う値になることがあります。数字のフィールドには JSON の数値しか書けません (FileMaker の数字フィールドは文字も持てますが、OData でそれがどう読み書きされるかは確かめていません)
+- **数字**: 内部では整数か倍精度の浮動小数点数で持つので、桁の多い値・小数の計算は FileMaker と違う値になることがあります。
+  JSON の数の整数でない値を有効数字 6 桁に丸めること・`IEEE754Compatible=true` のときだけ文字の数を受け付けること・数でない文字が `8309` になることは実物 26.0.3 で確かめました (丸め方の細部 (偶数丸めか) は確かめていません。モックは倍精度の `G6`)
 - **タイムスタンプ**: 時差を捨てて壁時計の値で持ち、`Z` を付けて返します。FileMaker の OData がタイムスタンプをどう返すか (時差の付け方・`fmodata.gmtoffset` などの Prefer) は確かめていません。
   `$filter` のリテラルが `Z` で終わるものと日付だけに限られることは実物 26.0.3 で確かめましたが、日付だけのリテラルとタイムスタンプのフィールドの比べ方は確かめていません
-- **応答の形**: 一覧の封筒は `@odata.context` / `@odata.count` / `@odata.nextLink` の長い名前です。公開されている FileMaker の応答には短い `@context` もあり、行には `@id` / `@editLink` が付きます (コネクターはどちらの名前も読み、行の `@` で始まるキーは無視します)。モックは短い名前と行の注釈を返しません。`$metadata` は公開されている形 (型名・名前空間・注釈) に合わせましたが、`FieldID` / `TableID` の値・`ServerVersion` はモックが決めたものです。値一覧・関連 (NavigationProperty)・`Global` / `Summary` / `VersionID` などの注釈は出しません
+- **応答の形**: 一覧の封筒は `@odata.context` / `@count` / `@nextLink` です (件数と続きのリンクは実物 26.0.3 と同じ短い名前。実物の文脈は `@context`)。行には実物と違って `@id` / `@editLink` を付けません (コネクターはどちらの名前も読み、行の `@` で始まるキーは無視します)。`$metadata` は公開されている形 (型名・名前空間・注釈) と実物 26.0.3 の `EnumType` / `Action` の形に合わせましたが、`FieldID` / `TableID` の値・`ServerVersion` はモックが決めたものです。関連 (NavigationProperty)・`Global` / `Summary` / `VersionID` などの注釈は出しません
 - **作成の応答**: `Prefer` なしは 201 + 行 + `{表}('キー')` の Location、`return=minimal` は 204 + `preference-applied` + `{表}(ROWID=n)` の Location で、実物 26.0.3 で確かめました。`return=representation` の応答と `OData-EntityId` を返すかは確かめていません
 - **無い行への PATCH と DELETE**: `If-Match` なしの PATCH は 201 で新しい行、`If-Match: *` の PATCH と DELETE は 404 と `-1023` で、実物 26.0.3 で確かめました。ほかの版で同じかは確かめていません
 - **条件つきの PATCH / DELETE**: ステータスと `fmodata.affected_rows`・0 件でも行を作らないこと・`ETag` を返さず `If-Match` を見ないことは実物 26.0.3 で確かめました。
-  実物の PATCH の応答の本文は `{"@context": ..., "value": []}` (変わった行があっても空。モックは本文を返さない。コネクターは読まない)。
-  途中の行で失敗したときに前の行が戻るか (モックは戻さない)・FileMaker Pro で編集中の行があるときの動きは確かめていません
+  応答の本文 `{"@context": ..., "value": [...]}` も実物 26.0.3 の形です (コネクターは読まない)。value に「更新後も条件に合う行」だけが入る規則は、実物の 2 つの観察 (更新しないフィールドの条件では行が返り、更新したフィールドの条件では書けても空) から決めたもので、ほかの形は確かめていません。編集中の行への書き込みが `301` になることも実物で確かめました。
+  途中の行で失敗したときに前の行が戻るか (モックは戻さない) は確かめていません
 - **URL の長さ**: 8,176 バイトを超えると 414 は実物 26.0.3 (Linux) で確かめました。Windows 版・リバースプロキシを挟んだ構成では上限が違うことがあります
 - **ROWMODID**: 更新のたびに 1 増やします。FileMaker の修正回数と同じ増え方 (作成時の値など) かは確かめていません。`ETag` / `@odata.etag` は返しません
 - **主キー**: `$metadata` の Key はデータのファイルの `key` です。FileMaker が Key に選ぶフィールドの条件 (一意・必須・入力値の制限など) は再現しません。複合キーはありません。自動入力の主キーは送れば上書きでき、主キーの値を PATCH で変えられます (FileMaker では「変更を禁止」の設定しだい)
-- **書き込み**: 検証は 型・必須・一意だけです。FileMaker の入力値の制限 (範囲・計算式など)・自動入力 (作成日時・作成者など)・スクリプトトリガは再現しません。計算フィールドに null を送っても 400 です
+- **書き込み**: 検証は 型・必須・一意・値一覧のメンバー・最大文字数だけです。FileMaker の入力値の制限の範囲 (`503`)・計算式 (`507`) など・自動入力 (作成日時・作成者など)・スクリプトトリガは再現しません。計算フィールドに null を送っても 400 です
 - **エラー**: 上の表の「実物」に ✓ の付いたものは、実物 26.0.3 で同じステータスと `code` (と `message` の文言) を確かめました。それ以外の `code` の数字と `message` の文言はモックが選んだものです (FileMaker のエラーコードの番号を借りていますが、FileMaker が同じ場面で同じ番号を返すかは確かめていません)
-- **ページング**: `@odata.nextLink` は `$skip` を進めた URL です。FileMaker の nextLink の形 (`$skiptoken` など) は確かめていません。コネクターは nextLink をそのままたどるので、形の違いは影響しないはずです
+- **ページング**: `@nextLink` は `$skiptoken` に次の位置を書いた URL です (実物 26.0.3 も `@nextLink` と `$skiptoken`。トークンの中身はモックが決めたもの)。コネクターは nextLink をそのままたどります
 - **認証**: アカウントごとのアクセス権 (表・フィールド・レコードの制限・`fmodata` の拡張アクセス権) はありません。アカウントやパスワードが違えば 401 で、403 は返しません。
-  ゲストアカウント・空のパスワードのアカウントはありません。認証は ファイル名・表の有無より先に確かめます。FileMaker Cloud (Claris ID)・OAuth はありません
+  ゲストアカウント・空のパスワードのアカウントはありません (実物は空のパスワードのアカウントに 200 で応えますが、コネクターは送る前に断ります)。認証は ファイル名・表の有無より先に確かめます。FileMaker Cloud (Claris ID)・OAuth はありません
 - **値一覧**: システムの表の名前・列 (`ValueListName`・`FirstValues`・`SecondValues` など)・`EnumType` の注釈の値は、実物で確かめていない前提でモックが決めたものです。
-  値一覧の名前に URL で特別な文字があるときの表の指し方・別のフィールドの値を使う値一覧・権限で値一覧が読めないときの応答も確かめていません
-- **スクリプト**: 応答の形 (`code` が数値か文字か・`resultParameter` の型)・スクリプトがエラーのときの HTTP のステータスは確かめていません (無いスクリプトの 404 と `-1029` は実物 26.0.3 で確かめました)。
+  名前に `/` `(` `)` のある値一覧の表を名前で指すと `-1002` になること・`$metadata` の `EnumType` の形は実物 26.0.3 で確かめました。別のフィールドの値を使う値一覧・権限で値一覧が読めないときの応答は確かめていません
+- **スクリプト**: 無いスクリプトの 404 と `-1029`・記号のある名前の `-1002` と `FMSID:n` での呼び出し・実行できないアカウントの `code` 9 は実物 26.0.3 で確かめました。
+  ID の振り方 (モックは定義の順) は実物と同じとは限りません (コネクターは `$metadata` から読むので影響しない)。
   スクリプトのすること (`action`) はモックの決めごとで、FileMaker のスクリプトを動かすわけではありません
-- **オブジェクトフィールド**: 公式資料に沿って作りましたが、実物で確かめていません。`$metadata` の型 (版により `Edm.Binary` / `Edm.Stream`)・既定の応答に入らないこと・`$value` の `Content-Disposition` と空のときの応答 (204 は OData の規格から決めたもの)・
-  `null` で空になること・注釈の無いときの名前 (`Untitled.png`) と `Accept: application/octet-stream` の扱い (どちらも第三者の報告)・画像と PDF 以外の種類を受け付けるかは確かめていません。
+- **オブジェクトフィールド**: `$value` の `Content-Disposition` (UTF-8 のバイトのまま)・種類の注釈が無く画像でも PDF でもない中身の保存のされ方・名前の無いときの `Untitled.txt`・`application/octet-stream` を指定した `.txt` が `text/plain` になること・ファイル名の `%XX` / `"` / `/` / `\` / `'` の扱いは実物 26.0.3 で確かめました。
+  `$metadata` の型 (版により `Edm.Binary` / `Edm.Stream`)・空のときの応答 (204 は OData の規格から決めたもの)・`Accept: application/octet-stream` の扱い (第三者の報告) は確かめていません。
   バイト列での更新 (`PATCH {表}(キー)/{フィールド}`) には応えません (コネクターは送りません)。外部保存・参照で保存したオブジェクトはありません。`ROWMODID` はオブジェクトを書いたときも 1 増やします
 - **呼び出しの制限**: 同時接続数・送信量の制限は再現しません。障害 (5xx・切断・遅延) はテストから仕込んだときだけ起きます

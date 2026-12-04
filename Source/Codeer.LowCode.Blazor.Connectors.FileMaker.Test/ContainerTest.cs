@@ -283,11 +283,47 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var file = await DownloadAsync();
             Assert.That(file!.Content, Is.EqualTo(Png));
-            //応答に Content-Disposition が無いので「フィールド名 + 種類から決めた拡張子」
-            Assert.That(file.FileName, Is.EqualTo(Column + ".png"));
+            //名前は応答の Content-Disposition のファイル名 (保存したときの名前)
+            Assert.That(file.FileName, Is.EqualTo("catalog-p100.png"));
             var request = ValueRequests.Single();
             Assert.That(request.Segments.Skip(1), Is.EqualTo(new[] { "Products('P-100')", Column, "$value" }));
             Assert.That(request.Accept, Is.EqualTo("*/*"));
+        }
+
+        //実物 26.0.3 は Content-Disposition の filename="..." に UTF-8 のバイトをそのまま入れる (モックも同じ)。コネクターは UTF-8 として読み直す。
+        //注釈の名前は % と ' だけを %XX にして送る (実物は %XX を戻して保存し、生の ' は 400 / 8310 で断る)
+        [TestCase("日本語 ファイル (1).txt", "日本語 ファイル (1).txt")]
+        [TestCase("a b+c&#=;,!.txt", "a b+c&#=;,!.txt")]
+        [TestCase("a b+c%20&#=;,!.txt", "a b+c%2520&#=;,!.txt")]
+        [TestCase("見積書_2026年.pdf", "見積書_2026年.pdf")]
+        [TestCase("O'Neil.txt", "O%27Neil.txt")]
+        [TestCase("100%.txt", "100%25.txt")]
+        [TestCase("x%y.txt", "x%25y.txt")]
+        [TestCase("%E3%83%A1.txt", "%25E3%2583%25A1.txt")]
+        public async Task 日本語と空白と記号のファイル名は書いて読んでも同じ名前(string name, string sent)
+        {
+            Assert.That(await UpdateAsync(new JsonObject { ["Name"] = name, ["ContentType"] = "text/plain", ["Base64"] = Base64("中身") }.ToJsonString()), Is.EqualTo(1));
+            var body = JsonNode.Parse(_h.WriteRequests.Single().Body!)!.AsObject();
+            Assert.That(body[Column + "@com.filemaker.odata.Filename"]!.GetValue<string>(), Is.EqualTo(sent));
+            Assert.That(Stored("P-100")!.Name, Is.EqualTo(name));
+
+            var file = await DownloadAsync();
+            Assert.That((file!.FileName, Text(file.Content)), Is.EqualTo((name, "中身")));
+        }
+
+        //FileMaker の仕様による制限 (実物 26.0.3): "・\ は _ に置き換えて保存される (%22 などで送っても同じなので、コネクターはそのまま送る)。
+        //生の / はパスの区切りになり、最後の / より後ろだけが名前になる (%2F で送れば - になる。コネクターは / をそのまま送る)
+        [TestCase("a\"b\".txt", "a_b_.txt")]
+        [TestCase("a/b.txt", "b.txt")]
+        [TestCase("d/e/f.txt", "f.txt")]
+        [TestCase("a\\b.txt", "a_b.txt")]
+        public async Task ファイル名の二重引用符と円記号は下線になりスラッシュは前が落ちて保存される(string name, string stored)
+        {
+            Assert.That(await UpdateAsync(new JsonObject { ["Name"] = name, ["ContentType"] = "text/plain", ["Base64"] = Base64("中身") }.ToJsonString()), Is.EqualTo(1));
+            var body = JsonNode.Parse(_h.WriteRequests.Single().Body!)!.AsObject();
+            Assert.That(body[Column + "@com.filemaker.odata.Filename"]!.GetValue<string>(), Is.EqualTo(name));
+            Assert.That(Stored("P-100")!.Name, Is.EqualTo(stored));
+            Assert.That((await DownloadAsync())!.FileName, Is.EqualTo(stored));
         }
 
         [Test]
@@ -384,10 +420,50 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var found = await RawAsync("GET", new[] { "Products('P-100')", Column, "$value" });
             Assert.That((found.Status, found.ContentType, found.BodyBytes), Is.EqualTo((200, "image/png", Png)));
-            Assert.That(found.Headers.ContainsKey("Content-Disposition"), Is.False);
+            //実物 26.0.3 と同じく、保存したときの名前を Content-Disposition で返す
+            Assert.That(found.Headers["Content-Disposition"], Is.EqualTo("attachment; filename=\"catalog-p100.png\""));
             Assert.That((await RawAsync("GET", new[] { "Products('P-110')", Column, "$value" })).Status, Is.EqualTo(204));
             Assert.That((await RawAsync("GET", new[] { "Products('P-999')", Column, "$value" })).Status, Is.EqualTo(404));
             Assert.That((await RawAsync("GET", new[] { "Products('P-100')", "ProductName", "$value" })).Status, Is.EqualTo(400));
+        }
+
+        [Test]
+        public async Task モックはファイル名の百分率の符号を戻し記号を置き換え生の単引用符は400と8310()
+        {
+            var patch = (string name) => _h.Mock.HandleAsync(new MockRequest
+            {
+                Method = "PATCH",
+                Segments = new[] { _h.Mock.Database, "Products('P-110')" },
+                PathAndQuery = "/fmi/odata/v4/" + _h.Mock.Database + "/Products('P-110')",
+                Body = new JsonObject { [Column] = Base64("abc"), [Column + "@com.filemaker.odata.Filename"] = name, [Column + "@com.filemaker.odata.ContentType"] = "text/plain" }.ToJsonString(),
+                Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(_h.Mock.User + ":" + _h.Mock.Password)),
+                BaseUrl = MockHarness.Host,
+            });
+            //実物 26.0.3 で確かめた形
+            foreach (var (name, stored) in new[]
+            {
+                ("a%20b.txt", "a b.txt"), ("a%25b.txt", "a%b.txt"), ("x%25y%2520z.txt", "x%y%20z.txt"), ("p%2Bq+r.txt", "p+q+r.txt"),
+                ("%E3%83%A1%E3%83%A2.txt", "メモ.txt"), ("bad%ZZ%.txt", "bad%ZZ%.txt"), ("100%.txt", "100%.txt"), ("O%27Neil.txt", "O'Neil.txt"),
+                ("x\"y.txt", "x_y.txt"), ("\"q\".txt", "_q_.txt"), ("%22q%22.txt", "_q_.txt"), ("a%2Fb.txt", "a-b.txt"), ("d/e/f.txt", "f.txt"), ("a\\b/c.txt", "c.txt"), ("a\\b%5Cc.txt", "a_b_c.txt"),
+            })
+            {
+                Assert.That((await patch(name)).Status, Is.EqualTo(200), name);
+                Assert.That(Stored("P-110")!.Name, Is.EqualTo(stored), name);
+            }
+            var quote = await patch("O'Neil.txt");
+            Assert.That((quote.Status, quote.Body), Is.EqualTo((400, "{\"error\":{\"code\":\"8310\",\"message\":\"An internal data formatting error occurred (1)\"}}")));
+        }
+
+        [TestCase("メモ.txt", "text/plain; charset=utf-8")]
+        [TestCase("メモ.TXT", "text/plain; charset=utf-8")]
+        [TestCase("メモ.bin", "application/octet-stream")]
+        public async Task モックは種類をoctet_streamと指定しても名前がtxtならtext_plainで保存する(string name, string expectedType)
+        {
+            //実物 26.0.3 で確かめた形 (コネクターは種類の分からない中身に application/octet-stream を付けて送る)
+            await UpdateAsync(new JsonObject { ["Name"] = name, ["Base64"] = Base64("abc") }.ToJsonString(), "P-110");
+            Assert.That(_h.WriteRequests.Single().Body, Does.Contain("application/octet-stream"));
+            var read = await RawAsync("GET", new[] { "Products('P-110')", Column, "$value" });
+            Assert.That((read.Status, read.ContentType, Stored("P-110")!.Name, Text(Stored("P-110")!.Content)), Is.EqualTo((200, expectedType, name, "abc")));
         }
 
         [Test]
@@ -408,7 +484,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task モックはファイル名が無ければUntitled_pngで注釈だけや知らない注釈は400()
+        public async Task モックはファイル名が無ければUntitled_pngで種類の分からない中身はBase64の文字のまま保存し注釈だけや知らない注釈は400()
         {
             await UpdateAsync(new JsonObject { ["Name"] = "x", ["Base64"] = Base64("abc") }.ToJsonString());
             Assert.That(_h.WriteRequests, Has.Count.EqualTo(1));
@@ -421,8 +497,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 Authorization = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(_h.Mock.User + ":" + _h.Mock.Password)),
                 BaseUrl = MockHarness.Host,
             });
+            Assert.That((await patch(new JsonObject { [Column] = Convert.ToBase64String(Png) }.ToJsonString())).Status, Is.EqualTo(200));
+            Assert.That((Stored("P-110")!.Name, Stored("P-110")!.Content), Is.EqualTo(("Untitled.png", Png)));
+            //種類の注釈が無く画像・PDF でない中身は、Base64 の文字そのものを text/plain の中身として保存し、名前もその文字 (実物 26.0.3)
             Assert.That((await patch(new JsonObject { [Column] = Base64("abc") }.ToJsonString())).Status, Is.EqualTo(200));
-            Assert.That(Stored("P-110")!.Name, Is.EqualTo("Untitled.png"));
+            Assert.That((Stored("P-110")!.Name, Text(Stored("P-110")!.Content)), Is.EqualTo((Base64("abc"), Base64("abc"))));
             Assert.That((await patch(new JsonObject { [Column + "@com.filemaker.odata.Filename"] = "a.txt" }.ToJsonString())).Status, Is.EqualTo(400));
             Assert.That((await patch(new JsonObject { [Column] = Base64("abc"), [Column + "@com.filemaker.odata.Other"] = "x" }.ToJsonString())).Status, Is.EqualTo(400));
             Assert.That((await patch(new JsonObject { ["ProductName"] = "x", ["ProductName@com.filemaker.odata.Filename"] = "a.txt" }.ToJsonString())).Status, Is.EqualTo(400));

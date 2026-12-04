@@ -362,7 +362,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                             string s => decimal.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) ? n : throw new FileMakerException($"'{s}' is not a number."),
                             _ => OData.ToDecimal(value),
                         };
-                        writer.WriteNumberValue(number);
+                        //文字で送る (JSON の数で送ると実物が有効数字 6 桁に丸める = FileMakerConnection.CreateWriteRequest)
+                        writer.WriteStringValue(number.ToString(CultureInfo.InvariantCulture));
                         break;
                     }
                 case FileMakerColumnKind.Date:

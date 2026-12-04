@@ -171,15 +171,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
     /// </summary>
     static class OData
     {
-        static bool IsSimpleName(string name)
-        {
-            if (string.IsNullOrEmpty(name)) return false;
-            if (!(char.IsAsciiLetter(name[0]) || name[0] == '_')) return false;
-            return name.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
-        }
-
-        /// <summary>$select / $filter / $orderby に書く列名。ASCII の英数字と _ だけでなければ "..." で囲む。</summary>
-        internal static string Name(string name) => IsSimpleName(name) ? name : "\"" + name + "\"";
+        /// <summary>
+        /// $select / $filter / $orderby / $apply に書く列名。いつも "..." で囲む
+        /// (実物 26.0.3 は Id・Count などの名前を囲まずに書くと予約語と読んで -1002 で断る。どの名前が当たるかは公開されていないので、名前によらず囲む)。
+        /// </summary>
+        internal static string Name(string name) => "\"" + name + "\"";
 
         /// <summary>
         /// 問い合わせのオプションを URL にする。カンマとコロンは符号化しない (実物 26.0.3 は $select / $orderby の区切り・関数の引数の %2C を区切りと読まず

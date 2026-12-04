@@ -60,7 +60,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var result = await _h.IO.GetListAsync(condition, 2);
 
             //contains の % は実物ではワイルドカードなので \ で文字にする
-            const string filter = "(contains(Name,'ab\\%c')) and (IsActive eq 0) and (CreditLimit ge 10) and (StartDate lt 2026-01-02)";
+            const string filter = "(contains(\"Name\",'ab\\%c')) and (\"IsActive\" eq 0) and (\"CreditLimit\" ge 10) and (\"StartDate\" lt 2026-01-02)";
             var reads = _h.Fake.ReadRequests;
             Assert.That(reads.Select(e => e.Table), Is.EqualTo(new[] { "Customer", "Customer", "Region" }));
 
@@ -71,19 +71,19 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(reads[0].QueryKeys(), Is.EqualTo(new[] { "$filter" }));
 
             //一覧
-            Assert.That(reads[1].Query("$select"), Is.EqualTo("CustomerID,Name,CreditLimit,IsActive,StartDate,OpenTime,LastModified,RegionCode"));
+            Assert.That(reads[1].Query("$select"), Is.EqualTo(string.Join(",", new[] { "CustomerID", "Name", "CreditLimit", "IsActive", "StartDate", "OpenTime", "LastModified", "RegionCode" }.Select(e => $"\"{e}\""))));
             Assert.That(reads[1].Query("$filter"), Is.EqualTo(filter));
-            Assert.That(reads[1].Query("$orderby"), Is.EqualTo("Name desc,CustomerID"));
+            Assert.That(reads[1].Query("$orderby"), Is.EqualTo("\"Name\" desc,\"CustomerID\""));
             Assert.That(reads[1].Query("$top"), Is.EqualTo("50"));
             Assert.That(reads[1].Query("$skip"), Is.EqualTo("100"));
             //カンマは符号化しない (実物は区切りの %2C を断る)
             Assert.That(reads.Select(e => e.Url), Has.None.Contains("%2C"));
-            Assert.That(reads[1].Url, Does.Contain("$select=CustomerID,Name,"));
+            Assert.That(reads[1].Url, Does.Contain("$select=%22CustomerID%22,%22Name%22,"));
             Assert.That(reads[1].Url, Does.StartWith(FakeFileMaker.DatabaseUrl + "/Customer?"));
 
             //結合先 (LinkField の表示名) は値を集めて読む
-            Assert.That(reads[2].Query("$filter"), Is.EqualTo("RegionCode eq 'R1'"));
-            Assert.That(reads[2].Query("$select"), Is.EqualTo("RegionCode,RegionName"));
+            Assert.That(reads[2].Query("$filter"), Is.EqualTo("\"RegionCode\" eq 'R1'"));
+            Assert.That(reads[2].Query("$select"), Is.EqualTo("\"RegionCode\",\"RegionName\""));
 
             Assert.That(result.TotalCount, Is.EqualTo(102));
             Assert.That(result.PageCount, Is.EqualTo(3));
@@ -121,7 +121,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var lists = _h.ListRequests("Customer");
             Assert.That(lists, Has.Count.EqualTo(3));
             //ページングが無いので並びは本体の既定 (Id の降順) だけ・$top を付けない
-            Assert.That(lists[0].Query("$orderby"), Is.EqualTo("CustomerID desc"));
+            Assert.That(lists[0].Query("$orderby"), Is.EqualTo("\"CustomerID\" desc"));
             Assert.That(lists[0].Query("$top"), Is.Null);
             Assert.That(lists[1].Query("$skip"), Is.EqualTo("3"));
             Assert.That(lists[2].Query("$skip"), Is.EqualTo("6"));
@@ -167,29 +167,29 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 return _h.ListRequests("Customer").Single().Query("$filter");
             }
 
-            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Equal, "A")), Is.EqualTo("Name eq 'A'"));
-            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.NotEqual, "A")), Is.EqualTo("(Name ne null) and (Name ne 'A')"));
-            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.LessThan, 1m)), Is.EqualTo("CreditLimit lt 1"));
-            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.LessThanOrEqual, 1m)), Is.EqualTo("CreditLimit le 1"));
-            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.GreaterThan, 1m)), Is.EqualTo("CreditLimit gt 1"));
-            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Equal, null)), Is.EqualTo("Name eq null"));
-            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.NotEqual, null)), Is.EqualTo("Name ne null"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Equal, "A")), Is.EqualTo("\"Name\" eq 'A'"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.NotEqual, "A")), Is.EqualTo("(\"Name\" ne null) and (\"Name\" ne 'A')"));
+            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.LessThan, 1m)), Is.EqualTo("\"CreditLimit\" lt 1"));
+            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.LessThanOrEqual, 1m)), Is.EqualTo("\"CreditLimit\" le 1"));
+            Assert.That(await FilterOf(Value("CreditLimit.Value", MatchComparison.GreaterThan, 1m)), Is.EqualTo("\"CreditLimit\" gt 1"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Equal, null)), Is.EqualTo("\"Name\" eq null"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.NotEqual, null)), Is.EqualTo("\"Name\" ne null"));
             Assert.That(await FilterOf(Value("LastModified.Value", MatchComparison.GreaterThanOrEqual, new DateTime(2026, 3, 4, 5, 6, 7))),
-                Is.EqualTo("LastModified ge 2026-03-04T05:06:07Z"));
-            Assert.That(await FilterOf(Value("OpenTime.Value", MatchComparison.Equal, new TimeOnly(9, 30))), Is.EqualTo("OpenTime eq 09:30:00"));
+                Is.EqualTo("\"LastModified\" ge 2026-03-04T05:06:07Z"));
+            Assert.That(await FilterOf(Value("OpenTime.Value", MatchComparison.Equal, new TimeOnly(9, 30))), Is.EqualTo("\"OpenTime\" eq 09:30:00"));
             Assert.That(await FilterOf(Value("Region.Value", MatchComparison.In, new List<string> { "R1", "R2" })),
-                Is.EqualTo("(RegionCode eq 'R1') or (RegionCode eq 'R2')"));
+                Is.EqualTo("(\"RegionCode\" eq 'R1') or (\"RegionCode\" eq 'R2')"));
             Assert.That(await FilterOf(Value("Region.Value", MatchComparison.NotIn, new List<string> { "R1", "R2" })),
-                Is.EqualTo("(RegionCode ne null) and ((RegionCode eq null) or not ((RegionCode eq 'R1') or (RegionCode eq 'R2')))"));
+                Is.EqualTo("(\"RegionCode\" ne null) and ((\"RegionCode\" eq null) or not ((\"RegionCode\" eq 'R1') or (\"RegionCode\" eq 'R2')))"));
             //contains の _ は実物ではワイルドカードなので \ で文字にする
-            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Like, "O'Ne_il")), Is.EqualTo("contains(Name,'O''Ne\\_il')"));
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Like, "O'Ne_il")), Is.EqualTo("contains(\"Name\",'O''Ne\\_il')"));
 
             var or = new MultiMatchCondition { IsOrMatch = true };
             or.Children.Add(Value("Name.Value", MatchComparison.Equal, "A"));
             or.Children.Add(Value("Name.Value", MatchComparison.Equal, "B"));
             var not = new MultiMatchCondition { IsNot = true };
             not.Children.Add(Value("CreditLimit.Value", MatchComparison.Equal, 0m));
-            Assert.That(await FilterOf(MultiMatchCondition.And(or, not)), Is.EqualTo("((Name eq 'A') or (Name eq 'B')) and ((CreditLimit ne null) and (CreditLimit ne 0))"));
+            Assert.That(await FilterOf(MultiMatchCondition.And(or, not)), Is.EqualTo("((\"Name\" eq 'A') or (\"Name\" eq 'B')) and ((\"CreditLimit\" ne null) and (\"CreditLimit\" ne 0))"));
         }
 
         [Test]
@@ -208,7 +208,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var result = await _h.IO.GetListAsync(new SearchCondition("Customer") { Condition = Value("Id.Value", MatchComparison.Equal, "O'B") }, 0);
 
             Assert.That(((TextFieldData)result.Items.Single().Fields["Name"]).Value, Is.EqualTo("Quote"));
-            Assert.That(_h.ListRequests("Customer").Single().Query("$filter"), Is.EqualTo("CustomerID eq 'O''B'"));
+            Assert.That(_h.ListRequests("Customer").Single().Query("$filter"), Is.EqualTo("\"CustomerID\" eq 'O''B'"));
         }
 
         [Test]
@@ -253,9 +253,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             var reads = _h.Fake.ReadRequests;
             Assert.That(reads.Select(e => e.Table), Is.EqualTo(new[] { "Customer", "Region", "Country" }));
-            Assert.That(reads[1].Query("$filter"), Is.EqualTo("(RegionCode eq 'R1') or (RegionCode eq 'R2')"));
+            Assert.That(reads[1].Query("$filter"), Is.EqualTo("(\"RegionCode\" eq 'R1') or (\"RegionCode\" eq 'R2')"));
             //文字の CountryID を数字の CountryID に当てる (本体は結合の片側に CAST を付ける)
-            Assert.That(reads[2].Query("$filter"), Is.EqualTo("CountryID eq 81"));
+            Assert.That(reads[2].Query("$filter"), Is.EqualTo("\"CountryID\" eq 81"));
 
             var byId = result.Items.ToDictionary(e => ((IdFieldData)e.Fields["Id"]).Value!, e => e.Fields);
             Assert.That(((LinkFieldData)byId["C1"]["Region"]).DisplayText, Is.EqualTo("East"));
@@ -282,10 +282,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             var reads = _h.Fake.ReadRequests;
             Assert.That(reads[0].Table, Is.EqualTo("Region"));
-            Assert.That(reads[0].Query("$filter"), Is.EqualTo("contains(RegionName,'East')"));
-            Assert.That(reads[0].Query("$select"), Is.EqualTo("RegionCode"));
+            Assert.That(reads[0].Query("$filter"), Is.EqualTo("contains(\"RegionName\",'East')"));
+            Assert.That(reads[0].Query("$select"), Is.EqualTo("\"RegionCode\""));
             Assert.That(reads[1].Table, Is.EqualTo("Customer"));
-            Assert.That(reads[1].Query("$filter"), Is.EqualTo("(RegionCode eq 'R1') or (RegionCode eq 'R2')"));
+            Assert.That(reads[1].Query("$filter"), Is.EqualTo("(\"RegionCode\" eq 'R1') or (\"RegionCode\" eq 'R2')"));
         }
 
         [Test]
@@ -306,7 +306,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(customerReads.Select(e => new Uri(e.Url).PathAndQuery.Length), Is.All.LessThanOrEqualTo(8176));
             //値は全部どれか 1 つの要求に入っている
             var written = customerReads.SelectMany(e => e.Query("$filter")!.Split(" or ")).Select(e => e.Trim('(', ')')).ToList();
-            Assert.That(written, Is.EquivalentTo(Enumerable.Range(0, 120).Select(i => $"RegionCode eq '{Code(i)}'")));
+            Assert.That(written, Is.EquivalentTo(Enumerable.Range(0, 120).Select(i => $"\"RegionCode\" eq '{Code(i)}'")));
             //分けて読むときは並び・ページを FileMaker に頼まない
             Assert.That(customerReads.Select(e => e.Query("$orderby") ?? e.Query("$top")), Is.All.Null);
             Assert.That(result.Items.Select(e => ((IdFieldData)e.Fields["Id"]).Value), Is.Unique);
@@ -333,8 +333,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var result = await _h.IO.AggregateAsync(condition);
 
             var apply = _h.Fake.ReadRequests.Single(e => e.Query("$apply") != null);
-            Assert.That(apply.Query("$apply"), Is.EqualTo("groupby((RegionCode),aggregate(CustomerID with countdistinct as clb_n,CreditLimit with sum as clb_m0))"));
-            Assert.That(apply.QueryKeys(), Is.EqualTo(new[] { "$apply" }));
+            Assert.That(apply.Query("$apply"), Is.EqualTo("groupby((\"RegionCode\"),aggregate(\"CustomerID\" with countdistinct as clb_n,\"CreditLimit\" with sum as clb_m0))"));
+            //集計の結果は 1 回の応答に 10,000 グループまでなので、軸で並べてページで読む
+            Assert.That(apply.QueryKeys(), Is.EqualTo(new[] { "$apply", "$orderby", "$top", "$skip" }));
+            Assert.That((apply.Query("$orderby"), apply.Query("$top"), apply.Query("$skip")), Is.EqualTo(("\"RegionCode\"", "10000", "0")));
             var rows = result.Rows.ToDictionary(e => e.Key(0) as string ?? "(null)");
             Assert.That(rows["R1"].Number(0), Is.EqualTo(3));
             Assert.That(rows["R1"].Number(1), Is.EqualTo(12.5m));
@@ -395,7 +397,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var result = await _h.IO.GetListAsync(new SearchCondition("Log"), 0);
 
             Assert.That(((IdFieldData)result.Items.Single().Fields["Id"]).Value, Is.EqualTo("5"));
-            Assert.That(_h.ListRequests("Log").Single().Query("$select"), Is.EqualTo("ROWID,Message"));
+            Assert.That(_h.ListRequests("Log").Single().Query("$select"), Is.EqualTo("\"ROWID\",\"Message\""));
         }
 
         // ---------------------------------------------------------------- 論理削除
@@ -404,7 +406,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 論理削除の一覧は削除済みを除く()
         {
             await _h.IO.GetListAsync(new SearchCondition("CustomerSoft"), 0);
-            Assert.That(_h.ListRequests("Customer").Single().Query("$filter"), Is.EqualTo("((Deleted ne null) and (Deleted ne 1)) or (Deleted eq null)"));
+            Assert.That(_h.ListRequests("Customer").Single().Query("$filter"), Is.EqualTo("((\"Deleted\" ne null) and (\"Deleted\" ne 1)) or (\"Deleted\" eq null)"));
         }
 
         [Test]
@@ -422,9 +424,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var patch = _h.Fake.DataRequests.Single();
             Assert.That(patch.Method, Is.EqualTo(HttpMethod.Patch));
             Assert.That(patch.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer"));
-            Assert.That(patch.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (((Deleted ne null) and (Deleted ne 1)) or (Deleted eq null))"));
+            Assert.That(patch.Query("$filter"), Is.EqualTo("(\"CustomerID\" eq 'C5') and (((\"Deleted\" ne null) and (\"Deleted\" ne 1)) or (\"Deleted\" eq null))"));
             Assert.That(patch.Header("If-Match"), Is.Null);
-            Assert.That(patch.Body, Is.EqualTo("""{"Deleted":1}"""));
+            Assert.That(patch.Body, Is.EqualTo("""{"Deleted":"1"}"""));
         }
 
         [Test]
@@ -475,12 +477,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(post.Method, Is.EqualTo(HttpMethod.Post));
             Assert.That(post.Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer"));
             Assert.That(post.Header("Prefer"), Is.EqualTo("return=representation"));
-            Assert.That(post.Header("Content-Type"), Does.StartWith("application/json"));
+            //数字は文字で送り、IEEE754Compatible=true で文字の数と伝える (JSON の数にすると実物は 6 桁に丸める)
+            Assert.That(post.Header("Content-Type"), Is.EqualTo("application/json; IEEE754Compatible=true"));
             var body = post.Json!.AsObject();
             Assert.That(body.Select(e => e.Key), Is.EquivalentTo(new[] { "Name", "CreditLimit", "IsActive", "StartDate", "OpenTime", "LastModified", "RegionCode" }));
             Assert.That(body["Name"]!.GetValue<string>(), Is.EqualTo("New"));
-            Assert.That(body["CreditLimit"]!.GetValue<decimal>(), Is.EqualTo(12.5m));
-            Assert.That(body["IsActive"]!.GetValue<decimal>(), Is.EqualTo(1m));
+            Assert.That(body["CreditLimit"]!.GetValue<string>(), Is.EqualTo("12.5"));
+            Assert.That(body["IsActive"]!.GetValue<string>(), Is.EqualTo("1"));
             Assert.That(body["StartDate"]!.GetValue<string>(), Is.EqualTo("2026-03-04"));
             Assert.That(body["OpenTime"]!.GetValue<string>(), Is.EqualTo("09:30:00"));
             //壁時計の値に Z を付ける (UTC に変換しない)
@@ -578,7 +581,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "Customer", Add = adds, NoTemporaryIdResolution = true } });
 
                 Assert.That(results.Single().ExceptionMessage, Is.Empty);
-                Assert.That(_h.Fake.WriteRequests.Select(e => e.Body), Is.EqualTo(new[] { """{"Name":"A","CreditLimit":1}""", """{"Name":"B","CreditLimit":1}""" }));
+                Assert.That(_h.Fake.WriteRequests.Select(e => e.Body), Is.EqualTo(new[] { """{"Name":"A","CreditLimit":"1"}""", """{"Name":"B","CreditLimit":"1"}""" }));
             }
             finally
             {
@@ -603,7 +606,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(patch.Method, Is.EqualTo(HttpMethod.Patch));
             Assert.That(patch.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer('O''B')"));
             Assert.That(patch.Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer('O''B')"));
-            Assert.That(patch.Body, Is.EqualTo("""{"Name":null,"CreditLimit":0}"""));
+            Assert.That(patch.Body, Is.EqualTo("""{"Name":null,"CreditLimit":"0"}"""));
             //無いキーへの PATCH で行が作られないように
             Assert.That(patch.Header("If-Match"), Is.EqualTo("*"));
         }
@@ -696,11 +699,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //最初に送るのは条件つきの PATCH (先に件数を数えない)
             Assert.That(data[0].Method, Is.EqualTo(HttpMethod.Patch));
             Assert.That(data[0].Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer"));
-            Assert.That(data[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq 2026-03-04T05:06:07Z)"));
+            Assert.That(data[0].Query("$filter"), Is.EqualTo("(\"CustomerID\" eq 'C5') and (\"LastModified\" eq 2026-03-04T05:06:07Z)"));
             Assert.That(data[0].Header("If-Match"), Is.Null);
             Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
             //本体が失敗の理由を確かめる件数 (キーだけ)
-            Assert.That(_h.Fake.ReadRequests.Single().Query("$filter"), Is.EqualTo("CustomerID eq 'C5'"));
+            Assert.That(_h.Fake.ReadRequests.Single().Query("$filter"), Is.EqualTo("\"CustomerID\" eq 'C5'"));
         }
 
         [Test]
@@ -716,7 +719,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(patch.Method, Is.EqualTo(HttpMethod.Patch));
             Assert.That(patch.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer"));
             Assert.That(patch.QueryKeys(), Is.EqualTo(new[] { "$filter" }));
-            Assert.That(patch.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq 2026-03-04T05:06:07Z)"));
+            Assert.That(patch.Query("$filter"), Is.EqualTo("(\"CustomerID\" eq 'C5') and (\"LastModified\" eq 2026-03-04T05:06:07Z)"));
             Assert.That(patch.Header("If-Match"), Is.Null);
             Assert.That(patch.Body, Is.EqualTo("""{"Name":"X"}"""));
         }
@@ -887,7 +890,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             var check = _h.Fake.WriteRequests.Single();
             Assert.That(check.IsFilteredWrite, Is.True);
-            Assert.That(check.Query("$filter"), Does.Contain("LastModified eq 2026-03-04T05:06:07.25Z"));
+            Assert.That(check.Query("$filter"), Does.Contain("\"LastModified\" eq 2026-03-04T05:06:07.25Z"));
         }
 
         [Test]
@@ -911,14 +914,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //行は求めた列の順の値
             Assert.That(result.Rows.Single(), Is.EqualTo(new object?[] { 5m, "hello" }));
             Assert.That(result.TotalCount, Is.Null);
-            Assert.That(_h.ListRequests("Log").Single().Query("$select"), Is.EqualTo("ROWID,Message"));
-            Assert.That(_h.ListRequests("Log").Single().Query("$filter"), Is.EqualTo("ROWID eq 5"));
+            Assert.That(_h.ListRequests("Log").Single().Query("$select"), Is.EqualTo("\"ROWID\",\"Message\""));
+            Assert.That(_h.ListRequests("Log").Single().Query("$filter"), Is.EqualTo("\"ROWID\" eq 5"));
 
             //求めた列だけを $select に書く (列の順は求めた順)
             _h.Fake.Rows["Region"] = new() { new JsonObject { ["RegionCode"] = "R1", ["RegionName"] = "East", ["CountryID"] = "81" } };
             var region = await _h.Connector.SelectAsync(Select("Region", null, "RegionName", "RegionCode"));
             Assert.That(region.Rows.Single(), Is.EqualTo(new object?[] { "East", "R1" }));
-            Assert.That(_h.ListRequests("Region").Single().Query("$select"), Is.EqualTo("RegionName,RegionCode"));
+            Assert.That(_h.ListRequests("Region").Single().Query("$select"), Is.EqualTo("\"RegionName\",\"RegionCode\""));
         }
 
         static ConnectorCompareCondition Equal(string column, object value)
@@ -941,7 +944,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(result.TotalCount, Is.EqualTo(3));
             var count = _h.Fake.ReadRequests.Single(e => e.IsCount);
             Assert.That(count.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer/$count"));
-            Assert.That(count.Query("$filter"), Is.EqualTo("Name eq 'x'"));
+            Assert.That(count.Query("$filter"), Is.EqualTo("\"Name\" eq 'x'"));
             Assert.That(count.Header("Accept"), Does.Not.Contain("text/plain"));
         }
 
@@ -997,7 +1000,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //Id の列の値 (列の型のまま。文字にするのは本体)
             Assert.That(id.KeyValues, Is.EqualTo(new object[] { 7m }));
             var reads = _h.Fake.ReadRequests;
-            Assert.That(reads.Single().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Log(ROWID=7)?$select=ROWID"));
+            Assert.That(reads.Single().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Log(ROWID=7)?$select=%22ROWID%22"));
             Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
         }
 
@@ -1015,7 +1018,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             Assert.That(results.Single().ExceptionMessage, Is.Empty);
             Assert.That(results.Single().DestinationId, Is.EqualTo("C-200"));
-            Assert.That(_h.Fake.ReadRequests.Single().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)?$select=CustomerID"));
+            Assert.That(_h.Fake.ReadRequests.Single().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)?$select=%22CustomerID%22"));
         }
 
         [TestCase("https://evil.example.net/fmi/odata/v4/Sales/Customer(ROWID=11)")]
@@ -1128,7 +1131,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             var patch = _h.Fake.DataRequests.Single();
             Assert.That(patch.IsFilteredWrite, Is.True);
-            Assert.That(patch.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq null)"));
+            Assert.That(patch.Query("$filter"), Is.EqualTo("(\"CustomerID\" eq 'C5') and (\"LastModified\" eq null)"));
         }
 
         [Test]
@@ -1145,7 +1148,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var patch = _h.Fake.DataRequests.Single();
             Assert.That(patch.Method, Is.EqualTo(HttpMethod.Patch));
             Assert.That(patch.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer"));
-            Assert.That(patch.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (ROWMODID eq 3) and (Deleted eq null)"));
+            Assert.That(patch.Query("$filter"), Is.EqualTo("(\"CustomerID\" eq 'C5') and (\"ROWMODID\" eq 3) and (\"Deleted\" eq null)"));
             Assert.That(patch.Header("If-Match"), Is.Null);
             Assert.That(patch.Body, Is.EqualTo("""{"Name":"X"}"""));
         }
@@ -1227,7 +1230,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.True);
             var count = _h.Fake.DataRequests.Single();
             Assert.That(count.IsCount, Is.True);
-            Assert.That(count.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (ROWMODID eq 3) and (Deleted eq null)"));
+            Assert.That(count.Query("$filter"), Is.EqualTo("(\"CustomerID\" eq 'C5') and (\"ROWMODID\" eq 3) and (\"Deleted\" eq null)"));
 
             _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
             Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.False);
@@ -1239,7 +1242,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
             Assert.That((await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "C5"))).IsUpdated, Is.True);
-            Assert.That(_h.Fake.ReadRequests.Single(e => e.IsCount).Query("$filter"), Is.EqualTo("CustomerID eq 'C5'"));
+            Assert.That(_h.Fake.ReadRequests.Single(e => e.IsCount).Query("$filter"), Is.EqualTo("\"CustomerID\" eq 'C5'"));
 
             _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
             Assert.That((await _h.Connector.UpdateAsync(Update("Customer", "CustomerID", "C9"))).IsUpdated, Is.False);

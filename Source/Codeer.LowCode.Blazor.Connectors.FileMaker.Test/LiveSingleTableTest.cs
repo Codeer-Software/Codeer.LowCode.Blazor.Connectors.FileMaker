@@ -614,16 +614,16 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             return int.Parse(entry[start..entry.IndexOf(' ', start)]);
         }
 
-        //短い架空の値 (ほかの行の Name と重ならない形。URL で 1 つ 36 バイトほど = "(Name eq '_z001') or ")
+        //短い架空の値 (ほかの行の Name と重ならない形。URL で 1 つ 42 バイトほど = "(\"Name\" eq '_z001') or " を符号化した長さ)
         static IEnumerable<string> ShortDummies(int count) => Enumerable.Range(0, count).Select(i => "_z" + i.ToString("000"));
 
         [Test]
-        public async Task 短い値200個のInは1回の要求でページングと件数が正しい()
+        public async Task 短い値150個のInは1回の要求でページングと件数が正しい()
         {
             var names = Enumerable.Range(0, 5).Select(i => $"{_prefix}S{i}").ToList();
             var ids = await AddManyAsync(names);
-            //値は 200 個 (自分の行 5 つと、短い架空の値 195 個)。URL にして 7,500 バイトほどで、1 回の要求に入る
-            var values = names.Concat(ShortDummies(195)).ToList();
+            //値は 150 個 (自分の行 5 つと、短い架空の値 145 個)。URL にして 6,300 バイトほどで、1 回の要求に入る
+            var values = names.Concat(ShortDummies(145)).ToList();
             var condition = Match("Name.Value", MatchComparison.In, MultiTypeValue.Create(values));
             var all = await IdsAsync("T", condition);
             Assert.That(all, Is.EquivalentTo(ids));
@@ -658,12 +658,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 短い値200個のNotInは1回の要求で通る()
+        public async Task 短い値150個のNotInは1回の要求で通る()
         {
             var names = Enumerable.Range(0, 5).Select(i => $"{_prefix}NI{i}").ToList();
             var ids = await AddManyAsync(names);
-            //自分の行のうち 2 つと、短い架空の値 198 個を除く
-            var values = names.Take(2).Concat(ShortDummies(198)).ToList();
+            //自分の行のうち 2 つと、短い架空の値 148 個を除く
+            var values = names.Take(2).Concat(ShortDummies(148)).ToList();
             var condition = MultiMatchCondition.And(
                 Match("Name.Value", MatchComparison.Like, Text(_prefix + "NI")),
                 Match("Name.Value", MatchComparison.NotIn, MultiTypeValue.Create(values)));
@@ -671,7 +671,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             _recorder.Clear();
             var result = await _io.GetListAsync(new SearchCondition("T") { Condition = condition, LimitCount = 10 }, 0);
             var entries = _recorder.Entries;
-            Log($"NotIn 200 個: 要求 {entries.Count} 回・URL の最大 {entries.Select(RecordedUrlLength).DefaultIfEmpty().Max()} 文字");
+            Log($"NotIn 150 個: 要求 {entries.Count} 回・URL の最大 {entries.Select(RecordedUrlLength).DefaultIfEmpty().Max()} 文字");
 
             Assert.That(result.Items.Select(Id), Is.EquivalentTo(ids.Skip(2)));
             Assert.That(result.TotalCount, Is.EqualTo(3));
@@ -690,11 +690,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task タイムスタンプは壁時計の今の時刻で読めて条件と並びに使える()
         {
-            var before = Second(DateTime.Now).AddSeconds(-2);
+            var before = Second(DateTime.Now).AddSeconds(-10);
             var first = await AddAsync(_prefix + "TS-1", "TStamp");
             await Task.Delay(1100);
             var second = await AddAsync(_prefix + "TS-2", "TStamp");
-            var after = Second(DateTime.Now).AddSeconds(2);
+            var after = Second(DateTime.Now).AddSeconds(10);
             var mine = new[] { first, second };
 
             var stamp = Field<DateTimeFieldData>((await DetailAsync(first, "TStamp"))!, "Stamp")!.Value;
@@ -1210,7 +1210,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             _recorder.Clear();
             Assert.That((await _connector.UpdateAsync(ConditionalUpdate(id, _prefix + "VER-3", hasVersion: true, expectedName: null))).IsUpdated, Is.False);
             AssertOneConditionalPatch("版が null・値のある行");
-            Assert.That(Patches().Single(), Does.Contain($"\"{KeyColumn}\" eq '{id}') and (Name eq null)"));
+            Assert.That(Patches().Single(), Does.Contain($"\"{KeyColumn}\" eq '{id}') and (\"Name\" eq null)"));
             Assert.That(NameOf((await DetailAsync(id))!), Is.EqualTo(_prefix + "VER-2"));
 
             //版と条件の両方

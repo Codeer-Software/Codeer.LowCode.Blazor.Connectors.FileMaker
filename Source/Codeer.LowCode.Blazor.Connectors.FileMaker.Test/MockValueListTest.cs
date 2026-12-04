@@ -38,7 +38,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             await FileMakerMetadataFile.UpdateAsync(_h.Connection, _directory);
 
             var lists = ReadFile()["ValueLists"]!.AsArray();
-            Assert.That(lists.Select(e => (string)e!["Name"]!), Is.EqualTo(new[] { "商品分類", "顧客ステータス" }));
+            Assert.That(lists.Select(e => (string)e!["Name"]!), Is.EqualTo(new[] { "区分 A/B (テスト)", "商品分類", "顧客ステータス" }));
+            //名前に / ( ) のある値一覧はシステムの表を名前で読めない (-1002) ので、$metadata の EnumType の値だけを取り込む (表示名は無い)
+            var symbol = lists.Single(e => (string)e!["Name"]! == "区分 A/B (テスト)")!["Values"]!.AsArray();
+            Assert.That(symbol.Select(e => (string)e!["Value"]!), Is.EqualTo(new[] { "A", "B", "C & D", "E/F" }));
+            Assert.That(symbol.All(e => !e!.AsObject().ContainsKey("DisplayText")), Is.True);
             var status = lists.Single(e => (string)e!["Name"]! == "顧客ステータス")!["Values"]!.AsArray();
             Assert.That(status.Select(e => ((string)e!["Value"]!, (string?)e["DisplayText"])),
                 Is.EqualTo(new (string, string?)[] { ("Active", "取引中"), ("Prospect", "見込み"), ("Suspended", "取引停止") }));
@@ -72,7 +76,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             _h.Mock.ClearRequests();
             await FileMakerMetadataFile.UpdateAsync(_h.Connection, _directory);
             var requests = _h.Mock.Requests.Where(e => e.Segments.Count == 2 && e.Segments[1].StartsWith("FileMaker_")).ToList();
-            Assert.That(requests.Select(e => e.Segments[1]), Is.EquivalentTo(new[] { "FileMaker_ValueLists", "FileMaker_ValueList_商品分類", "FileMaker_ValueList_顧客ステータス" }));
+            Assert.That(requests.Select(e => e.Segments[1]), Is.EquivalentTo(new[] { "FileMaker_ValueLists", "FileMaker_ValueList_商品分類", "FileMaker_ValueList_顧客ステータス", "FileMaker_ValueList_区分 A/B (テスト)" }));
             Assert.That(requests.All(e => e.Method == "GET"), Is.True);
         }
     }

@@ -55,10 +55,14 @@ namespace FileMaker.Mock
         internal static object NormalizeNumber(decimal d)
             => d == decimal.Truncate(d) && long.MinValue <= d && d <= long.MaxValue ? (long)d : (double)d;
 
-        /// <summary>型の合わない値のエラーコード (FileMaker の入力値の制限のエラー風)。</summary>
+        /// <summary>有効数字 digits 桁に丸める (C の %g と同じく double の最近接で丸める)。</summary>
+        internal static decimal RoundToSignificantDigits(decimal value, int digits)
+            => decimal.Parse(((double)value).ToString("G" + digits.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
+
+        /// <summary>型の合わない値のエラーコード (日付・時刻は FileMaker の入力値の制限のエラー風。数字は実物 26.0.3 の 8309 = 書き込みの本文では ReadNumber が先に断る)。</summary>
         internal static string TypeErrorCode(MockFieldType type) => type switch
         {
-            MockFieldType.Number => "502",
+            MockFieldType.Number => "8309",
             MockFieldType.Time => "501",
             MockFieldType.Date or MockFieldType.Timestamp => "500",
             _ => "960",

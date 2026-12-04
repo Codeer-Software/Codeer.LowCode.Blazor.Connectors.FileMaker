@@ -177,7 +177,11 @@ Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Pass
 | `ConnectorExistsCondition` (`IsNot`。一覧をまたぐ条件・`ContainsAll` の複数・リンク先の一覧の入れ子) と中の `ConnectorOuterColumnCondition` | 子の表を条件で読んで子の列の値を集め、親の列の一致にする (下記) |
 
 - 値はリテラルにして埋める: 文字は `'...'` (`'` は `''`)、数値はそのまま、bool は 1 / 0、DateOnly は `yyyy-MM-dd`、TimeOnly は `HH:mm:ss[.小数秒]`、DateTime は `yyyy-MM-ddTHH:mm:ss[.小数秒]Z` (書き込みの値も同じ書式)。最後にクエリ文字列として URL エンコードする
-- 列名・表名が ASCII の英数字と `_` だけでなければ `"..."` で囲む (`$select` / `$filter` / `$orderby`)。URL のパスの表名は URL エンコードだけ
+- 列名はいつも `"..."` で囲む (`$select` / `$filter` / `$orderby` / `$apply`。`OData.Name`)。実物 26.0.3 は `Id`・`Count` などを囲まずに書くと予約語と読んで 400 / `-1002` ("Error: parse failure in URL at: 'Id'") で断り、
+  どの名前が当たるかは公開されていないので、名前によらず囲む (2026-12-04)。URL のパスの表名は URL エンコードだけ。キーの `ROWID=n` は囲まない
+- 書き込みの本文の数値は文字 (`"12.5"`) で送り、`Content-Type: application/json; IEEE754Compatible=true` を付ける (`FileMakerConnection` の書き込み)。
+  実物 26.0.3 は JSON の数値の整数でない値を有効数字 6 桁ほどに丸めて保存する (`1234567.5` → `1234570`)。`IEEE754Compatible=true` のときだけ文字の数を受け付け、桁を落とさない (無いと 400 / `8309`)。
+  応答の数値は JSON の数値で返る (文字で返っても読む)
 - 並び: `ConnectorOrder` → `$orderby=c desc,...`。ページングつき (Limit あり) なら最後にキーの列を足す (順序が決まるように)。結合先の列での並びは下記 (メモリで並べる)
 - 一覧の封筒は `@odata.context` / `@odata.count` / `@odata.nextLink` と短い `@context` / `@count` / `@nextLink` のどちらも読む (実物の公開応答に短い `@context` がある)。行の中の `@` で始まるキー (`@id` / `@editLink` など) は列にしない
 - 数字は JSON の生のトークンから decimal にする (double を経由しない)
@@ -190,7 +194,7 @@ Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Pass
 Id のほかに条件 (楽観ロックの `ExpectedVersion`・論理削除などの `Where`) が付いた更新は、条件つきの PATCH 1 回で書く (`FileMakerConnection.UpdateWhereAsync`: `PATCH {t}?$filter=(キー eq K) and (版 eq V) and (...)`)。
 条件の判定と書き込みが FileMaker の 1 回の要求の中なので、確かめてから書くまでの間に別の更新が入らない。変わった行の数は応答のヘッダー `fmodata.affected_rows` で読み、0 なら `IsUpdated` = false。
 ヘッダーが無い・数字でない応答は書けたか分からないので `WriteResultUnknown` (送り直さない)。条件が必ず偽 (畳んで偽の定数) なら要求を送らずに false。
-実物 26.0.3 で確かめたこと: 合う行が 1 つなら 200 + `fmodata.affected_rows: 1`、無ければ 200 + `0` で行は作られない (無いキーでも)。応答の本文は `{"@context": ..., "value": []}` (変わった行があっても空。読まない)。
+実物 26.0.3 で確かめたこと: 合う行が 1 つなら 200 + `fmodata.affected_rows: 1`、無ければ 200 + `0` で行は作られない (無いキーでも)。応答の本文は `{"@context": ..., "value": [...]}` で、更新した行のうち更新後も条件に合う行が入る (版の列を書き換えると、書けても空。読まない)。
 ETag は返らず `If-Match` の版は無視される (なので付けない)。`ROWMODID` は `$filter` に書ける。
 `ExpectedVersion` の値が null なら「列が空」(`列 eq null`) を条件にする。送る列の無い更新 (本文 `{}`) は書かずに、条件に合う行があるかを `{t}/$count?$filter=...` で数えて返す (実物は本文 `{}` の条件つきの PATCH を 400 にする)。
 削除の部品はキーだけ (条件は来ない) なので、条件つきの DELETE は使わない。
@@ -247,6 +251,8 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 - 受け付ける項目: 軸 (`ConnectorAggregateGroup`。列か、日付を期間に丸めた列)・軸の表示名 (`DisplayColumn`。結果の `GroupDisplayValues` に、グループの中の最小の値を返す)・
   集計値 (`ConnectorAggregateMeasure`: Count / CountDistinct / Sum / Average / Min / Max。列なしは Count だけ)・`Having` (集計値の添字と比較)・`Limit`・
   並びの段 (`ConnectorMeasureOrder` / `ConnectorGroupValueOrder` / `ConnectorGroupDisplayOrder` / `ConnectorGroupEmptyLastOrder` / `ConnectorGroupListOrder`。本体が渡した順に当てるだけ)。添字が範囲の外なら例外
+- 軸のある集計の結果は `ReadApplyRowsAsync` がページに分けて読む: 軸で `$orderby` し、`$top=10000` と `$skip` で 10,000 組ずつ。実物 26.0.3 は `groupby` の組が 10,000 を超えても
+  1 回の応答で 10,000 組だけ返し、続きのリンクを付けない (2026-12-04 確認。分けないと黙って切れる)。合わせて `MaxRows` を超えたらエラー (既定 10000 なので、10,000 組を超える集計は `MaxRows` を上げないとエラー)
 - 行数 (Count) は `countdistinct(キーの列)` で数える。キーは重ならず空でないので行数と同じ (実物 26.0.3 で使えることを確認)。`$count` (`aggregate($count as n)`) と `count` は使わない (実物 26.0.3 は 400 / `-1002`)
 - 条件は `$apply` の `filter(...)` でなく `$filter` に書く (実物 26.0.3 は `filter(...)` を 400 / `-1002` で断り、`$filter` を集計の前に当てる)
 - 結合先の列 (軸・最小・最大) は、主表の結合元の列でも細かく `groupby` してから、結合先を読み (値は URL に収まる分ずつ)、メモリでまとめ直す (件数・合計は足す・最小・最大はその中の最小・最大)。
@@ -296,6 +302,8 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 
 - **取り込みはメタ情報の更新のときだけ。** `FileMakerMetadataFile.UpdateAsync` が `FileMaker_ValueLists` (一覧) と `FileMaker_ValueList_<名前>` (値。`FirstValues` / `SecondValues`) を読み、
   ファイルの `ValueLists` (名前・値・表示) と列の `ValueList` (`$metadata` の注釈 `com.filemaker.odata.EnumType` の値そのまま。属性の形と `<String>` の子要素の両方) に書く
+- 名前に `/` `(` `)` などがある値一覧は、実物 26.0.3 がシステムの表 `FileMaker_ValueList_<名前>` を名前で指せず 400 / `-1002`。そのときは `$metadata` の
+  `<EnumType Name="値一覧の名前"><Member Name="値"/>...</EnumType>` の値で代える (値だけ・表示は無い。`FileMakerTableDefinition.ParseEnumTypes`) (2026-12-04)
 - 一覧の表が NotFound / Authentication / InvalidRequest なら値一覧なしで更新を続ける (値一覧を公開しない版・権限なし)。値一覧 1 つの表が同じ失敗なら、その値一覧だけ除く。ほかの失敗 (5xx など) は更新の失敗 (前のファイルが残る)。
   ファイルを開けない (`802`。種類は NotFound) は「無い」ではないので読み飛ばさず、更新の失敗にする (`IsUnreadableSystemTable` が除く)
 - **画面へは Enum の定義に写す (SpecDocs で AI に指示)。** SelectField の `EnumName`。理由: 本体の Enum は 値 ≠ 表示・カンマを含む値を扱える。値一覧のシステムの表はキーが無く応答の形も実物で未確認なので、
@@ -310,6 +318,9 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
   値は本体がフィールドの値のまま渡す (設定の DbType は見ない)。文字・数値 (末尾の 0 は落とす・bool は 1 / 0)・日付時刻は KeyText の文字
 - 結果: 200 のときだけ成功。`scriptResult.code` (数値でも数字の文字でも読む) と `resultParameter`。HTTP の結果とスクリプトの結果を分ける。code ≠ 0 は `FileMakerException` (InvalidRequest・ErrorCode = code・メッセージに resultParameter)。
   `ReturnValue` と `OutputValues` (`OutputNames` = 出力 / 入出力のパラメータと同じ数・同じ順) の全部に resultParameter を入れる。方向が戻り値のパラメータと「実行の結果」に `ReturnValue` を当てるのは本体 (実行の結果は Reader のときだけ捨てる。戻り値のパラメータは Reader でも入る)
+- 名前に `(` `)` `/` `&` などがあるスクリプトは、実物 26.0.3 が名前では URL を読めずに 400 / `-1002` (実行されない) で断る。この `-1002` のときだけ、`$metadata` の Action の注釈
+  `com.filemaker.odata.ScriptID` (`FMSID:n`) を 1 回読んで (プロセスの間持つ)、`POST {db}/Script.FMSID:n` で呼び直す。ID が無ければ元のエラー (2026-12-04)。
+  連携用のアカウントで呼ぶとき、「スクリプトの実行」の権限が無いアカウントは 200 + `scriptResult.code` 9
 - 送り直さない (書き込みと同じ)。送ったあとの通信失敗・5xx・想定外の応答は `WriteResultUnknown`。SQL 文 (`CommandType = Sql`) は本体が断る (コネクターに届かない。あるモジュールの書き込みは書く前に断る)
 - 本体の口: `ExecuteSqlFieldDataIO` がコネクターのデータソースでは `IDbAccessor.ExecuteSqlCommandAsync` を呼ばずにコネクターへ流す。表を持たないモジュールの Standalone は保存に追加・更新・削除が無いときに走る (`ModuleDataIO` の保存)。
   行の保存と一緒に動かす設定で、行を書いた後にスクリプトが失敗したら、書いた行は本体が `UnrevertedRecords` に載せる。スクリプトが FileMaker に書いたものは本体は知らない
@@ -338,7 +349,8 @@ FileField には結ばない (2026-11-16 の判断のまま: 本体の保存先�
   `{"Name","ContentType"?,"Base64"}` = 差し替え / `{"Deleted":true}` = 消す / それ以外 (`{}`・null・`""`・`{"HasFile":...}` = 読み直さない保存の後の状態) = 送らない。
   送るのは Name・ContentType・Base64 だけ。形が不正 (JSON のオブジェクトでない・Name が無い・Base64 が読めない・空の Base64・Base64 と Deleted の両方) なら `InvalidRequest` (要求を送らない)
 - **書き込みの要求**: ほかの列と同じ PATCH / POST の JSON に入れる。差し替え = `"F": Base64`・`"F@com.filemaker.odata.Filename": 名前`・(種類があれば) `"F@com.filemaker.odata.ContentType": 種類`
-  (公式「Create a record with a file in a container field」「Update ... Base64」。種類が未指定の場合、PNG・JPEG・GIF・TIFF・PDF のシグネチャは FileMaker の自動判定を使い、それ以外は `application/octet-stream` を明示する)。
+  (公式「Create a record with a file in a container field」「Update ... Base64」。種類が未指定の場合、PNG・JPEG・GIF・TIFF・PDF のシグネチャは FileMaker の自動判定を使い、それ以外は `application/octet-stream` を明示する。
+  注釈が無いと実物 26.0.3 は Base64 の文字をそのままテキストとして保存する。`application/octet-stream` を付けても名前が `.txt` なら実物は `text/plain` で保存する)。
   消す = `"F": null` (第三者 fsans/fms-odata-spec 07-containers が根拠。公式に削除の書き方は無い)。作成では消すものが無いので差し替えだけ送る。
   1 要求なので順番・途中失敗の問題は無い。送る列が無くなった更新 (オブジェクトの値が送らないものだけ) は PATCH を送らず、条件に合う行があるかを返す。
   バイト列の `PATCH T(key)/F` (公式。画像と PDF だけ) は使わない (ほかの列と 1 要求にできない・種類が限られる)
@@ -347,7 +359,9 @@ FileField には結ばない (2026-11-16 の判断のまま: 本体の保存先�
   手順 = モジュールのデータソースのコネクター (`db.GetConnector`) が `FileMakerConnector`・フィールドの型名が `FileMakerContainerFieldDesign`・DbColumn がオブジェクトの列・Id のフィールドがキーの列 (1 列) →
   `io.GetListAsync` (Id の一致・そのフィールドだけ。モジュール・行・フィールドの権限と論理削除が効く。読めないフィールドはデータから外れる) →
   本体が読んだ行の Id から書き込みと同じキー (`KeyLiteral`。ROWID の表も同じ書き方) を作り `GET {表}(キー)/{F}/$value` (`Accept: */*`。読み出しなので再試行) → 中身が空でなければ名前と中身。
-  満たせなければ null (理由は区別しない・例外にしない)。名前は応答の Content-Disposition (返るかは資料に無い)、無ければ「列名 + Content-Type から決めた拡張子」(png / jpg / gif / tif / pdf)。
+  満たせなければ null (理由は区別しない・例外にしない)。名前は応答の Content-Disposition、無ければ「列名 + Content-Type から決めた拡張子」(png / jpg / gif / tif / pdf)。
+  実物 26.0.3 は `Content-Disposition: attachment; filename="名前"` に UTF-8 のバイトをそのまま入れる。.NET は Latin-1 で読むので `FromRawUtf8` で読み直す (2026-12-04)。
+  ファイル名は `%` を `%25`・`'` を `%27` にして注釈に書く (実物は注釈の名前の `%XX` を戻して保存し、生の `'` は 400 / `8310`)。`"` / `\` / `/` はそのまま送る (実物は `"` / `\` を `_` に置き換え (`%22` / `%5C` でも同じ)、生の `/` はパスの区切りとして最後の `/` より後ろだけを名前にする (`a/b.txt` → `b.txt`。`%2F` なら `-`) = FileMaker の仕様による制限)
   404・204・0 バイトはファイルなし (ファイルを開けない `802` は NotFound でもファイルなしにせず例外)。Controller はライブラリに持たせない (Example の `FileMakerContainersController`: `[Authorize]`・GET・`application/octet-stream` + `attachment` + nosniff・ファイル名の安全化)
 - **画面のフィールド** (`FileMakerContainerField`): 名前 (分かるときだけ) かダウンロードのリンク・ファイルを選んで差し替え・選んだものの取り消し・消す印を付ける / 外す。
   リンクは保存済みのレコードで、差し替え・消す印が無く、無いと分かっていないとき (有無が分からないときも出す。無ければ 404)。`<a download>` にする (付けないと Blazor が画面の移動にする)。
@@ -356,8 +370,10 @@ FileField には結ばない (2026-11-16 の判断のまま: 本体の保存先�
   必須は「無いと分かっている」(新しいレコード・消す印・`HasFile:false`) ときだけ止める。上限 (`MaxFileSizeMB`・既定 10) は画面での確認だけ (サーバーは大きさを確かめない)。
   `IConfirmCopyFieldDesign.NeedCopy => false` (コピーで写さない)。ダウンロードの URL は `FileMakerContainerFieldDesign.DownloadUrl` (`api/filemaker/containers/download?module&id&field`)
 - **モックの根拠**: 既定の応答に入れない = 公式 (container と summary 以外を返す)。`$select` / `$filter` / `$orderby` / `$apply` に書くと 400 = 資料に形が無いので通さない (コネクターは書かない)。
-  `$value` = 公式 (保存した種類の Content-Type で中身)。Content-Disposition は付けない = 資料に無い。空は 204 = OData v4 の規格 (値が null の `$value`)。
-  `Accept: application/octet-stream` だけなら中身でなく名前を text/plain = 第三者の報告。JSON の Base64 と注釈 = 公式。注釈の無い名前は `Untitled.png` = 第三者。
+  `$value` = 公式 (保存した種類の Content-Type で中身)。Content-Disposition (UTF-8 のバイトのまま) = 実物 26.0.3。空は 204 = OData v4 の規格 (値が null の `$value`)。
+  `Accept: application/octet-stream` だけなら中身でなく名前を text/plain = 第三者の報告。JSON の Base64 と注釈 = 公式。
+  実物 26.0.3 で合わせたもの (2026-12-04): 名前の `%XX` を 1 回戻す (正しくない `%` はそのまま)・生の `/` は最後の `/` より後ろだけ・戻した後の `"` / `\` は `_`・`/` (`%2F`) は `-`・生の `'` は 400 / `8310`、名前が無ければ `Untitled.txt` (text) / `Untitled.png`、
+  種類の注釈が無く画像・PDF でない中身は Base64 の文字を text/plain の中身として保存し名前もその文字、`application/octet-stream` を指定しても名前が `.txt` なら text/plain。
   種類は先頭バイトから推し量る (PNG・JPEG・GIF・TIFF・PDF・ほかは octet-stream) = 公式。null で消す = 第三者。`""`・読めない Base64・知らない注釈・値の無い注釈は 400 = 資料に無いので通さない。
   オブジェクトの型は `Edm.Binary` = Docs/05 A02 (22.0.2 の公開 XML。版により `Edm.Stream`)
 
@@ -376,6 +392,9 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 タイムスタンプのリテラルは `Z` で終わるものと日付だけ (時差つき・`Z` なしは `-1002`)・URL は 8,176 バイトまで (超えると 414・本文 HTML)・
 無いファイルは 501 / `802` (`$metadata` は XML のエラー)・無い表は 404 / `-1020`・無い列は 400 / `8309`・誤ったパスワードは 401 / `212`・
 条件つきの PATCH は 200 / DELETE は 204 で `fmodata.affected_rows` (0 件でも行を作らない・ETag なし・If-Match は見ない)。
+2026-12-04 に合わせたもの: 囲まない `Id` / `Count` は `-1002`・数字は有効数字 6 桁に丸め `IEEE754Compatible=true` のときだけ文字の数・`$apply` は 1 回 10,000 組で `$orderby` / `$top` / `$skip`・
+一覧の `@count` / `@nextLink` / `$skiptoken`・条件つきの PATCH の本文 (更新後も条件に合う行)・`$value` の Content-Disposition・入力値の制限のコード (必須 509・一意 504・最大文字数 511・値一覧 506・更新で必須を空 8309)・
+ロック中の行は 301・スクリプトの ID (`FMSID:n`) と記号のある名前の `-1002`・`EnumType` の Member・スクリプトを実行できないアカウントの code 9・無効にしたアカウントの 401 / `210`。
 ほかに、値一覧のシステムの表 (`FileMaker_ValueLists` / `FileMaker_ValueList_<名前>`・`PublishValueLists = false` で 404)・`$metadata` の `EnumType` 注釈・スクリプト (`POST {db}/Script.<名前>`。
 `scripts` の action = result / echo / identity / error / count。無いスクリプトは 404 / `-1029` (実物 26.0.3 で確認))・2 つ目以降のアカウント (`accounts`。違えば 401)。
 オブジェクトフィールド (`type: container`・`Edm.Binary`): 既定の応答に入れず、`$select` / `$filter` / `$orderby` / `$apply` は 400・`GET {table}(キー)/{F}/$value`・作成 / 更新の JSON の Base64 と注釈 (根拠は上の「オブジェクトフィールド」)。
@@ -418,10 +437,10 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 - 公開リポジトリ。ホスト名・アカウント・パスワードの実物をコード・テスト・ドキュメントに書かない
 - 利用者向けの文書 (README・Docs) は日本語。会社名の表記は Codeer
 
-## 未検証・未実装 (2026-12-03 時点)
+## 未検証・未実装 (2026-12-04 時点)
 
-**実物で確かめたのは、表 1 つ (`CLBFileMakerTest`。書ける列は `Name` だけ・数字 / 日付 / 時刻 / オブジェクトの列は無い) で出来ることまで** (FileMaker Server 26.0.3 評価版・WSL 2 の Ubuntu 24.04・`https://localhost`)。ほかのテストは HTTP の偽物とモックが相手。
-実物の確認は `LiveFileMakerTest` / `LiveSingleTableTest` (`[Explicit]`・環境変数で接続先を渡す。値はコードに書かない)。
+**実物で確かめたのは、表 1 つ (`CLBFileMakerTest`。2026-12-03) と、モックと同じ 7 表などを設定した検証用のファイル (2026-12-04。下の「2026-12-04 に確かめたこと」) で出来ることまで** (FileMaker Server 26.0.3 評価版・WSL 2 の Ubuntu 24.04・`https://localhost`)。ほかのテストは HTTP の偽物とモックが相手。
+実物の確認は `Live` で始まるテストのクラス (`[Explicit]`・環境変数で接続先とパスワードを渡す。値はコードに書かない)。
 
 ### 実物 26.0.3 で確認済み
 
@@ -441,7 +460,7 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 - 作成: `Prefer` なしは 201 + 本文 + `Location: {t}('キー')`。`return=minimal` は 204 + `preference-applied` + `Location: {t}(ROWID=n)`
 - 無いキーの PATCH: `If-Match` なしは 201 で行を作る。`If-Match: *` は 404 / `-1023`。無いキーの DELETE も 404 / `-1023`
 - 条件つきの PATCH / DELETE (`{t}?$filter=...`): PATCH は 200・DELETE は 204 で、ヘッダー `fmodata.affected_rows` に変わった行の数 (0 件でも同じステータスで、行を作らない)。
-  PATCH の本文は `{"@context": ..., "value": []}` (変わった行があっても空)。ETag は返らず `If-Match` の版は無視される。`ROWMODID` は `$filter` に書ける。本文 `{}` の条件つきの PATCH は 400。
+  PATCH の本文は `{"@context": ..., "value": [...]}` (更新した行のうち、更新後も条件に合う行。条件の列を書き換えると、書けても空)。ETag は返らず `If-Match` の版は無視される。`ROWMODID` は `$filter` に書ける。本文 `{}` の条件つきの PATCH は 400。
   コネクターの条件つきの更新 (キー + `Where` / 文字の列を版にした `ExpectedVersion`・版が null = 列が空) が、合う → 書く・合わない → 0 件で書かない・無いキー → 0 件で行を作らない、を記号・日本語の値でも確認
 - エラー: 無いデータベース (ファイル) は 501 / `802` (`$metadata` は XML のエラー)・無い表は 404 / `-1020`・無い列は 400 / `8309`・誤ったパスワードは 401 / `212`。
   誤ったパスワードを重ねると、連携用のアカウントが約 5 分ロックされる (ロック中は 401 / `214`)。テストで誤ったパスワードを続けて送らない
@@ -466,39 +485,31 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 - 無いキーへの PATCH は 201 で行を作る (C22) → `If-Match: *` を付ける
 - 件数だけなら `{t}/$count` (B16) → 件数をこの口にした
 
+### 2026-12-04 に確かめたこと
+
+モックと同じ 7 表・値一覧・スクリプト・アカウントを設定した検証用のファイルで、実機テスト (`LiveSchemaTest` / `LiveContainerTest` / `LiveContainerStorageTest` / `LiveTypesTest` / `LiveJoinAggregateTest` /
+`LiveWriteFailureTest` / `LiveLockTest` / `LiveLargeReadTest` / `LiveScriptAccountTest` / `LiveSingleTableTest`) を流した。確認済みの範囲の正本は `Docs/TODO.md` の 1。見つけて直したもの:
+
+- 列名はいつも `"..."` で囲む (`Id` / `Count` は囲まないと `-1002`)・書き込みの数値は文字 + `IEEE754Compatible=true` (JSON の数値の小数は有効数字 6 桁ほどに丸まる)
+- `$apply` の結果は 1 回 10,000 組で続きのリンクが無い → `$orderby` + `$top` / `$skip` で分けて読む
+- `$value` の Content-Disposition は UTF-8 のバイトのまま → 読み直す
+- 記号のあるスクリプト名・値一覧名は `-1002` → スクリプトは `FMSID:n` で呼び直し、値一覧は `$metadata` の `EnumType` で代える
+- ファイル名の `%XX` は戻されて名前が変わる・生の `'` は 400 / `8310` → `%` と `'` を `%25` / `%27` にして送る (`"` / `\` は実物が `_` に置き換え、生の `/` は前が落ちる。送る前に断るのはやめた)
+
+既知の制限 (テスト名 `既知の制限_` で実物の事実とコネクターの今の動きを固定):
+`ROWMODID` は `$filter` に書け更新のたびに 1 増えるが、定義 (`$metadata` の Property) に無いので版にできない (送らずに `NotSupported`)・
+ファイル名の `"` / `\` (実物が `_` に置き換えて保存する) と `/` (最後の `/` より後ろだけが名前になる)・更新で必須の列を空にすると 400 / `8309` "Incompatible types in assignment" (作成は `509`)・空のパスワードのアカウント (実物は Basic 認証を通すが、コネクターは送らずに InvalidCredentials)。
+連携用のアカウントに見せていないフィールドは定義に出ないので使えない (一部の列だけ見えるアカウントでは、見える列だけの表になる)。
+
 ### まだ実物で確かめる必要があるもの
 
-表が 1 つ・書ける列が `Name` だけでは試せなかったもの (`Docs/05` 付録 2 の試験も参照)。
-**2026-12-04 に、モックと同じ 7 表・値一覧・スクリプト・アカウントを設定した検証用のファイルで `LiveSchemaTest` / `LiveContainerTest` (19 件) が通り、下の一覧のうち
-型 (数字・日付・時刻・真偽)・数字の版の楽観ロックと論理削除 (本体から)・別の表への結合と合計・`<Key>` の無い表 (ROWID) の読み書き・複合キーの表の判定・計算フィールド・
-値一覧の形と制限 (400 / 506)・スクリプトのエラー (HTTP 200 + code 105)・アカウントの確認 (`fmodata` なしは 501 / 9・表示だけの権限の書き込みは 400 / 9)・オブジェクトフィールドの往復は答えが出た。
-確認済みの範囲と残りの正本は `Docs/TODO.md` の 1。** 下の一覧は 2026-12-03 時点のままなので、TODO.md に無い細部だけが残り:
+正本は `Docs/TODO.md` の 1 の「まだ確かめていないもの」。ほかに残る細部:
 
-- **数字・日付・時刻の列**: 負の小数・桁の多い数字・数字の列に文字を書いたとき、日付 (`yyyy-MM-dd`)・時刻のリテラルと比較 (日付の列を `gt` / `le` で比べる意味)、
-  数字の版の列 (`ROWMODID` を含む) での楽観ロック (文字の列の版では確認済み)、本体の `ModuleDataIO` を通した楽観ロック・論理削除 (数字の列が要る)、BooleanField (数字の列に 1 / 0)
-- **集計の値**: 合計・平均の値の形 (数値か文字か・桁)・`average` の綴り、日付の列の `groupby` の軸の値の書式、空の軸 (null) のグループ、文字の軸の大文字・小文字のまとめ方 (比較は区別する)、
-  集計に件数の上限 (10,000 行) が掛かるか・続きのリンクが付くか、行を選ぶ集計 (`WithinGroupsOf`) の組の一致
-- **`$metadata` のほかの形**: `<Key>` の無い表 (ROWID がキー・`T(n)` での書き込み)・主キーが使えず ROWID にした表 (`T(ROWID=n)`)・複合キーの表、計算・集計・グローバルの列の注釈と、それを送ったときの応答、
-  表名の日本語・空白・引用符、Nullable の付き方
-- **10,000 行を超える読み出し**: 続きのリンクの綴り (長い名前か短い名前か・絶対 / 相対)
-- **別の表への結合・exists** (同じ表へのリンクだけ確認済み)
-- **作成と更新のほかの形**: `return=representation` の応答と `OData-EntityId`、検証エラー (必須・一意・入力値の制限) の `error.code`
-- **ロック・連動・再送**: FileMaker Pro で編集中 (ロック中) の行への書き込み・条件つきの PATCH が途中の行で失敗したときに前の行が戻るか、連動削除、成功の応答だけが失われたときの作成 (今は `WriteResultUnknown` にして再送しない)
-- **オブジェクトフィールド (2026-11-20 実装)**: `$metadata` の型 (`Edm.Binary` か `Edm.Stream` か)、既定の応答に本当に入らないか (入るなら何が入るか)、
-  JSON の PATCH / POST の Base64 と注釈 (`F@com.filemaker.odata.Filename` / `ContentType`) が通るか・画像と PDF 以外 (テキスト・Office など) を受け付けるか・注釈の無いときの名前、
-  `"F": null` で消えるか (公式資料に削除の書き方は無い)、`$value` の Content-Type・Content-Disposition (名前が返るか)・空のフィールドの応答 (204 / 404 / 0 バイトの 200 のどれか)・`Accept: */*` で中身が返るか、
-  大きいファイル (Base64 で本文が大きくなる。FileMaker Server・リバースプロキシの本文の上限)、外部保存 (外部ストレージ) のオブジェクト・参照で保存したオブジェクトの `$value`
-- **値一覧 (E41)**: `$metadata` の `com.filemaker.odata.EnumType` の値の形 (値一覧の名前そのままか・名前空間などが付くか・`ValueListName` と一致するか)、
-  システムの表 `FileMaker_ValueLists` / `FileMaker_ValueList_<名前>` の名前・列 (`ValueListName` / `FirstValues` / `SecondValues`)・キーの有無・ページング、
-  値一覧の名前に空白・日本語・記号があるときの URL のパスの書き方 (いまは URL エンコードだけ)、値一覧を読む権限が無いときの応答 (401 / 403 / 404 のどれか)、
-  別のフィールドの値を使う値一覧・2 つ目のフィールドだけを表示する値一覧の行の形、値一覧を公開しない版の応答
-- **スクリプト (E42)** (無いスクリプトの 404 / `-1029` は確認済み): スクリプトがエラーで終わったときの HTTP のステータス (200 か 4xx か)、`scriptResult.code` の型 (数値か文字か)、`resultParameter` の型 (いつも文字か・数値や JSON のまま返るか)、
-  引数に JSON のオブジェクトを渡したときに Get ( ScriptParameter ) が受け取る文字の形、スクリプト名の特殊文字・日本語の URL の書き方、
-  スクリプトの実行時間とタイムアウト (`TimeoutSeconds`)、`fmodata` の権限だけでスクリプトを実行できるか (「スクリプトの実行」の権限が別に要るか)
-- **アカウントの確認 (E43)** (誤ったパスワードの 401 / `212` と、重ねたときのロックは確認済み): 存在しないアカウント・`fmodata` の権限が無いアカウントに `GET {db}` が返すステータス (401 か 403 か)、
-  ゲストアカウントが有効なファイルで誤ったパスワードが通ってしまわないか、空のパスワードのアカウント (コネクターは送らずに拒否する)、アカウント名の大文字・小文字の扱い、
-  identityScript の Get ( AccountName ) と Get ( AccountPrivilegeSetName ) / Get ( CurrentPrivilegeSetName ) が返す値
-- **環境**: FileMaker Cloud、Windows 版の FileMaker Server・リバースプロキシを挟んだ構成 (URL の長さの上限など)、ファイルを閉じた状態の応答、索引の言語を変えたフィールドの比較と並び
+- **オブジェクトフィールド**: 参照で保存したオブジェクトの `$value`・Office などほかの種類・`text/plain` に変わる拡張子が `.txt` のほかにあるか・大きいファイルの上限 (20 MB までは通る)
+- **条件つきの更新**: 複数行の途中の失敗で前の行が戻るか・ロック中の行に当たったとき。成功の応答だけが失われたときの作成 (今は `WriteResultUnknown` にして再送しない)
+- **`$metadata` のほかの形**: 表名の日本語・空白・引用符、Nullable の付き方、`return=representation` の応答と `OData-EntityId`
+- **アカウント**: identityScript の `Get ( CurrentPrivilegeSetName )` との違い
+- **環境**: FileMaker Cloud、Windows 版の FileMaker Server・リバースプロキシを挟んだ構成 (URL の長さの上限など)、ファイルを閉じた状態の応答、索引の言語を変えたフィールドの比較と並び、26.0.3 以外の版
 
 未実装 (コネクターが未対応なだけで、FileMaker の制限ではないもの):
 

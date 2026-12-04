@@ -202,15 +202,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         /// </summary>
         internal static List<FileMakerTableDefinition> ParseEdmx(string xml)
         {
-            XDocument document;
-            try
-            {
-                document = XDocument.Parse(xml);
-            }
-            catch (XmlException e)
-            {
-                throw new FileMakerException("FileMaker: the $metadata response is not valid XML.", FileMakerErrorKind.InvalidRequest, e);
-            }
+            var document = ParseXml(xml);
 
             //外に書かれた注釈 (<Annotations Target="名前空間.型/列">)
             var externalAnnotations = new Dictionary<string, List<EdmAnnotation>>(StringComparer.Ordinal);
@@ -277,6 +269,49 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 table.Columns.Insert(0, new FileMakerColumnDefinition { Name = RowIdColumn, Kind = FileMakerColumnKind.Number, IsReadOnly = true });
             table.KeyColumns.AddRange(keys);
             return table;
+        }
+
+        static XDocument ParseXml(string xml)
+        {
+            try
+            {
+                return XDocument.Parse(xml);
+            }
+            catch (XmlException e)
+            {
+                throw new FileMakerException("FileMaker: the $metadata response is not valid XML.", FileMakerErrorKind.InvalidRequest, e);
+            }
+        }
+
+        internal const string ScriptIdTerm = "com.filemaker.odata.ScriptID";
+
+        /// <summary>$metadata のスクリプト (Action Name="Script.名前") の ID (注釈 com.filemaker.odata.ScriptID = "FMSID:n")。名前 → ID。</summary>
+        internal static Dictionary<string, string> ParseScriptIds(string xml)
+        {
+            const string prefix = "Script.";
+            var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var action in Elements(ParseXml(xml).Root, "Action"))
+            {
+                var name = (string?)action.Attribute("Name") ?? string.Empty;
+                if (!name.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                var id = ReadAnnotations(action).Where(e => e.Term == ScriptIdTerm).Select(e => e.String?.Trim()).FirstOrDefault(e => !string.IsNullOrEmpty(e));
+                //ID は FMSID: と数字だけ (URL にそのまま書く)
+                if (id != null && id.StartsWith("FMSID:", StringComparison.Ordinal) && id.Length > 6 && id.Skip(6).All(char.IsAsciiDigit)) ids.TryAdd(name[prefix.Length..], id);
+            }
+            return ids;
+        }
+
+        /// <summary>$metadata の値一覧 (EnumType Name="値一覧の名前" の Member)。名前 → 値 (定義の順)。</summary>
+        internal static Dictionary<string, List<string>> ParseEnumTypes(string xml)
+        {
+            var types = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var type in Elements(ParseXml(xml).Root, "EnumType"))
+            {
+                var name = (string?)type.Attribute("Name");
+                if (string.IsNullOrEmpty(name)) continue;
+                types.TryAdd(name, type.Elements().Where(e => e.Name.LocalName == "Member").Select(e => (string?)e.Attribute("Name")).Where(e => !string.IsNullOrEmpty(e)).Select(e => e!).ToList());
+            }
+            return types;
         }
 
         static IEnumerable<XElement> Elements(XElement? root, string localName)

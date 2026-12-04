@@ -73,6 +73,7 @@ namespace FileMaker.Mock
                 Prefer = http.Headers["Prefer"].Count == 0 ? null : http.Headers["Prefer"].ToString(),
                 IfMatch = http.Headers.IfMatch.Count == 0 ? null : http.Headers.IfMatch.ToString(),
                 Accept = http.Headers.Accept.Count == 0 ? null : http.Headers.Accept.ToString(),
+                ContentType = string.IsNullOrEmpty(http.ContentType) ? null : http.ContentType,
                 BaseUrl = $"{http.Scheme}://{http.Host}{http.PathBase}",
             };
         }

@@ -399,7 +399,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             var row = await _connection.ReadCreatedAsync("Customer", FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)", "ROWID");
             Assert.That(row!.Value.GetProperty("ROWID").GetInt32(), Is.EqualTo(11));
-            Assert.That(_fake.Requests.Last().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)?$select=ROWID"));
+            Assert.That(_fake.Requests.Last().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer(ROWID=11)?$select=%22ROWID%22"));
 
             //エンコード済みのキーを二重にエンコードしない・名前は引用符で囲む
             await _connection.ReadCreatedAsync("Customer", FakeFileMaker.DatabaseUrl + "/Customer('A%2FB')", "顧客 ID");
@@ -407,7 +407,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             //相対の Location は表の URL を基準にする
             await _connection.ReadCreatedAsync("Customer", "Customer(5)", "CustomerID");
-            Assert.That(_fake.Requests.Last().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer(5)?$select=CustomerID"));
+            Assert.That(_fake.Requests.Last().Url, Is.EqualTo(FakeFileMaker.DatabaseUrl + "/Customer(5)?$select=%22CustomerID%22"));
         }
 
         [TestCase("https://evil.example.net/fmi/odata/v4/Sales/Customer(1)")]

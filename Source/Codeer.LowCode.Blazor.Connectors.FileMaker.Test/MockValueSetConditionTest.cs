@@ -90,7 +90,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(isNull, Is.EquivalentTo(new[] { (string)nullProduct, (string)missingProduct }));
             Assert.That(notIsNotNull, Is.EquivalentTo(isNull));
             //FileMaker の not が空の行を返すかに頼らず、空の行を明示して書く
-            if (!split) Assert.That(h.ListRequests("OrderLines").First().Query["$filter"], Does.StartWith("(ProductCode eq null) or not ("));
+            if (!split) Assert.That(h.ListRequests("OrderLines").First().Query["$filter"], Does.StartWith("(\"ProductCode\" eq null) or not ("));
         }
 
         [TestCase(false)]
@@ -205,12 +205,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var ids = await IdsAsync(h, "Customer", Match("Id.Value", MatchComparison.In, MultiTypeValue.Create(values)));
 
             Assert.That(ids, Is.EquivalentTo(Enumerable.Range(0, Math.Min(count, 400)).Where(i => i % 2 == 0).Select(Key)));
-            //値 1 つは URL で 44 バイト ("(CustomerID eq 'K-0000') or ")。組は URL の長さで分けるので、要求の数は合わせた長さを 1 回の上限で割った数以上
-            var total = values.Sum(e => Encoding.UTF8.GetByteCount(OData.EscapeQueryValue($"(CustomerID eq '{e}') or ")));
+            //値 1 つは URL で 50 バイト ("(\"CustomerID\" eq 'K-0000') or " を符号化した長さ)。組は URL の長さで分けるので、要求の数は合わせた長さを 1 回の上限で割った数以上
+            var total = values.Sum(e => Encoding.UTF8.GetByteCount(OData.EscapeQueryValue($"(\"CustomerID\" eq '{e}') or ")));
             Assert.That(h.ListRequests("Customers"), Has.Count.GreaterThanOrEqualTo((total + MockFileMaker.MaxUrlBytes - 1) / MockFileMaker.MaxUrlBytes));
             //値は全部どれかの要求に入っている
             var written = h.ListRequests("Customers").SelectMany(e => e.Query["$filter"].Split(" or ")).Select(e => e.Trim('(', ')')).ToHashSet();
-            Assert.That(values.Select(e => $"CustomerID eq '{e}'"), Is.SubsetOf(written));
+            Assert.That(values.Select(e => $"\"CustomerID\" eq '{e}'"), Is.SubsetOf(written));
             AssertUrlsFit(h);
         }
 
@@ -294,7 +294,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
         // ---------------------------------------------------------------- 短い値の多い In は 1 回の要求 (数でなく URL の長さで分ける)
 
-        //count 個の値 (短い架空の値と、実在する値 real)。Status の値 1 つは URL で 38 バイトほど ("(Status eq 'V000') or ")
+        //count 個の値 (短い架空の値と、実在する値 real)。Status の値 1 つは URL で 44 バイトほど (列の名前を "..." で囲むので "(\"Status\" eq 'V000') or " を符号化した長さ)
         static List<string> ShortValues(int count, params string[] real)
             => Enumerable.Range(0, count - real.Length).Select(i => "V" + i.ToString("000", CultureInfo.InvariantCulture)).Concat(real).ToList();
 
@@ -306,10 +306,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             => h.Rows("Customers").Where(match).Select(e => e.Text("CustomerID")!).OrderByDescending(e => e, StringComparer.Ordinal).ToList();
 
         [Test]
-        public async Task 短い値200個のInはページングと件数も1回ずつの要求()
+        public async Task 短い値150個のInはページングと件数も1回ずつの要求()
         {
             await using var h = await MockHarness.StartAsync();
-            var values = ShortValues(200, "Active", "Prospect");
+            var values = ShortValues(150, "Active", "Prospect");
             var search = new SearchCondition("Customer") { Condition = Match("Status.Value", MatchComparison.In, MultiTypeValue.Create(values)), LimitCount = 5 };
 
             var result = await h.IO.GetListAsync(search, 1);
@@ -317,19 +317,19 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var expected = CustomerIds(h, e => e.Text("Status") is "Active" or "Prospect");
             Assert.That(result.TotalCount, Is.EqualTo(expected.Count));
             Assert.That(result.Items.Select(Id), Is.EqualTo(expected.Skip(5).Take(5)));
-            //全部読む経路に落ちず、一覧は $top / $skip 付きの 1 回 (値は 200 個とも書く)・件数は $count の 1 回
+            //全部読む経路に落ちず、一覧は $top / $skip 付きの 1 回 (値は 150 個とも書く)・件数は $count の 1 回
             var list = h.ListRequests("Customers").Single();
             Assert.That((list.Query.GetValueOrDefault("$top"), list.Query.GetValueOrDefault("$skip")), Is.EqualTo(("5", "5")));
-            Assert.That(list.Query["$filter"].Split(" or "), Has.Length.EqualTo(200));
+            Assert.That(list.Query["$filter"].Split(" or "), Has.Length.EqualTo(150));
             Assert.That(CountRequests(h, "Customers"), Has.Count.EqualTo(1));
             AssertUrlsFit(h);
         }
 
         [Test]
-        public async Task 短い値200個のNotInも1回の要求()
+        public async Task 短い値150個のNotInも1回の要求()
         {
             await using var h = await MockHarness.StartAsync();
-            var values = ShortValues(200, "Active");
+            var values = ShortValues(150, "Active");
             var search = new SearchCondition("Customer") { Condition = Match("Status.Value", MatchComparison.NotIn, MultiTypeValue.Create(values)), LimitCount = 5 };
 
             var result = await h.IO.GetListAsync(search, 0);
@@ -346,10 +346,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 短い値200個のInの集計はapplyの1回の要求()
+        public async Task 短い値150個のInの集計はapplyの1回の要求()
         {
             await using var h = await MockHarness.StartAsync();
-            var values = ShortValues(200, "Active", "Prospect");
+            var values = ShortValues(150, "Active", "Prospect");
             var condition = new AggregateCondition("Customer") { Condition = Match("Status.Value", MatchComparison.In, MultiTypeValue.Create(values)) };
             condition.Groups.Add(new ValueGroup { Variable = "Status.Value" });
             condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
@@ -362,7 +362,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var requests = h.DataRequests;
             Assert.That(requests, Has.Count.EqualTo(1));
             Assert.That(requests[0].Query.ContainsKey("$apply"), Is.True);
-            Assert.That(requests[0].Query["$filter"].Split(" or "), Has.Length.EqualTo(200));
+            Assert.That(requests[0].Query["$filter"].Split(" or "), Has.Length.EqualTo(150));
             AssertUrlsFit(h);
         }
 
