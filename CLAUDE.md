@@ -113,6 +113,7 @@ Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Pass
 | `User` / `Password` | `fmodata` の拡張アクセス権を持つファイルアカウント (Basic 認証) |
 | `MaxRows` | ページングなしの読み出しで読む行数の上限 (既定 10000。超えたら黙って切らずにエラー) |
 | `TimeoutSeconds` | 1 要求のタイムアウト (既定 100) |
+| `CertificateThumbprint` | 信頼するサーバー証明書の拇印 (SHA-256 = 64 桁 / SHA-1 = 40 桁の 16 進。`:` と空白は無視・大文字小文字を区別しない)。空 (既定) なら OS の検証だけ。下の「接続」の「証明書」 |
 
 `Records` に当たる「対象の表の列挙」は置かない。データソース = そのファイルが OData で公開する全部の表 (`$metadata` 1 回で全部取れる)。絞るなら FileMaker のアカウントのアクセス権で絞る。
 
@@ -279,6 +280,10 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 
 - 長生きのオブジェクト (HttpClient・定義を持つ)。`FromDataSources` は設定が同じなら同じ接続を返す。`FileMakerConnector` と `DbAccessor` は要求ごとに作ってよい
 - 認証: 要求ごとに `Authorization: Basic` (セッションは無い)
+- 証明書 (`CertificateThumbprint`。2026-12-04): 送信の口は `FileMakerConnectionSettings.CreateHandler` の 1 か所 (連携用の接続と `VerifyAccountAsync` の接続の両方)。OS の検証に通る証明書はそのまま通し、通らないときだけ、サーバー証明書の拇印 (桁数で SHA-256 / SHA-1 を選ぶ) が一致すれば信頼する。
+  検証を無効にする設定は作らない (連携用のアカウントのパスワードをなりすましに渡しうる。指定した 1 枚だけ信頼する)。理由: 社内 LAN の FileMaker Server は既定の自己署名の証明書のままのことが多く、正式な証明書を前提にすると導入の最初で止まる。
+  桁数・文字が正しくなければ `Validate` でエラー。同じ接続かの判定 (`GetIdentityKey`) にも正規化した拇印が入る。拇印の合わない接続は TLS で止まり (`ServiceUnavailable`・InnerException に `AuthenticationException`)、HTTP の要求 (パスワード) は送られない。
+  テスト: `FileMakerConnectionSettingsTest` (読み取り・正規化・Validate・GetIdentityKey) / `CertificateThumbprintTest` (テストの中で作った自己署名の証明書の https の Kestrel にモックを載せて) / `LiveCertificateTest` (実物)
 - リダイレクト (3xx) には従わず `InvalidRequest` にする (書き込みが GET に化ける・本文が別のホストへ送られるため)。書き込みの成功は想定のステータスだけ (作成 201/200/204・更新 200/204・削除 200/204。ほかの 2xx は `WriteResultUnknown`。更新の 201 は行が作られたと分かるエラー)
 - サーバーが返した URL (nextLink・作成の Location) は、相対なら要求した URL に対して解決し、同じ scheme / host / port で `{db}` の下にあるときだけ、認証を付けて GET する (組み直さない・二重にエンコードしない)。それ以外の nextLink はエラー、Location は使わない (キーが読めなければ `WriteResultUnknown`)
 - 件数 (`/$count`) は `text/plain` の数字として読む。数字でなければ `Unknown`。要求の `Accept` は `*/*` (実物 26.0.3 は `text/plain` を含むと 400 / `406`)
@@ -371,7 +376,7 @@ FileField には結ばない (2026-11-16 の判断のまま: 本体の保存先�
   `IConfirmCopyFieldDesign.NeedCopy => false` (コピーで写さない)。ダウンロードの URL は `FileMakerContainerFieldDesign.DownloadUrl` (`api/filemaker/containers/download?module&id&field`)
 - **モックの根拠**: 既定の応答に入れない = 公式 (container と summary 以外を返す)。`$select` / `$filter` / `$orderby` / `$apply` に書くと 400 = 資料に形が無いので通さない (コネクターは書かない)。
   `$value` = 公式 (保存した種類の Content-Type で中身)。Content-Disposition (UTF-8 のバイトのまま) = 実物 26.0.3。空は 204 = OData v4 の規格 (値が null の `$value`)。
-  `Accept: application/octet-stream` だけなら中身でなく名前を text/plain = 第三者の報告。JSON の Base64 と注釈 = 公式。
+  `Accept: application/octet-stream` だけなら中身でなく名前を text/plain = 第三者の報告 (実物 26.0.3 は画像・PDF では名前、テキストと octet-stream で保存したものでは中身 (種類は octet-stream)。`Accept: text/plain` はどの種類でも名前。`*/*` は中身 = `LiveContainerModuleTest`)。JSON の Base64 と注釈 = 公式。
   実物 26.0.3 で合わせたもの (2026-12-04): 名前の `%XX` を 1 回戻す (正しくない `%` はそのまま)・生の `/` は最後の `/` より後ろだけ・戻した後の `"` / `\` は `_`・`/` (`%2F`) は `-`・生の `'` は 400 / `8310`、名前が無ければ `Untitled.txt` (text) / `Untitled.png`、
   種類の注釈が無く画像・PDF でない中身は Base64 の文字を text/plain の中身として保存し名前もその文字、`application/octet-stream` を指定しても名前が `.txt` なら text/plain。
   種類は先頭バイトから推し量る (PNG・JPEG・GIF・TIFF・PDF・ほかは octet-stream) = 公式。null で消す = 第三者。`""`・読めない Base64・知らない注釈・値の無い注釈は 400 = 資料に無いので通さない。
@@ -465,7 +470,8 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 - エラー: 無いデータベース (ファイル) は 501 / `802` (`$metadata` は XML のエラー)・無い表は 404 / `-1020`・無い列は 400 / `8309`・誤ったパスワードは 401 / `212`。
   誤ったパスワードを重ねると、連携用のアカウントが約 5 分ロックされる (ロック中は 401 / `214`)。テストで誤ったパスワードを続けて送らない
 - 無いスクリプトは 404 / `-1029`
-- 既定の自己署名証明書 (`Claris Self Signed Certificate`) は OS の検証で `RemoteCertificateNameMismatch, RemoteCertificateChainErrors`。コネクターは証明書の検証を緩めない (本番は正式な証明書。テストは拇印を指定してその証明書だけ信頼する)
+- 既定の自己署名証明書 (`Claris Self Signed Certificate`) は OS の検証で `RemoteCertificateNameMismatch, RemoteCertificateChainErrors`。コネクターは証明書の検証を無効にしない。
+  接続文字列の `CertificateThumbprint` に拇印を書くとその証明書だけ信頼する (`FromDataSources` の接続で SHA-1 / SHA-256 とも一覧とログインの確認が通り、拇印なし・1 文字違う拇印は TLS で止まる = `LiveCertificateTest`)
 - 実物で見つけて直したもの: 件数の `Accept: text/plain`・URL の `%2C`・`$apply` の `filter(...)`・`$metadata` の XML のエラー・無いファイルの `802`・長すぎる URL の 414 (上の「接続」「集計」)
 
 `Docs/04_research_request.md` の質問への回答が `Docs/05_filemaker_odata_research_results.md` (公式資料・公開された応答と XML・第三者の検証。実機の測定は 0 件)。
@@ -488,7 +494,7 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 ### 2026-12-04 に確かめたこと
 
 モックと同じ 7 表・値一覧・スクリプト・アカウントを設定した検証用のファイルで、実機テスト (`LiveSchemaTest` / `LiveContainerTest` / `LiveContainerStorageTest` / `LiveTypesTest` / `LiveJoinAggregateTest` /
-`LiveWriteFailureTest` / `LiveLockTest` / `LiveLargeReadTest` / `LiveScriptAccountTest` / `LiveSingleTableTest`) を流した。確認済みの範囲の正本は `Docs/TODO.md` の 1。見つけて直したもの:
+`LiveWriteFailureTest` / `LiveLockTest` / `LiveLargeReadTest` / `LiveScriptAccountTest` / `LiveSingleTableTest` / `LiveContainerModuleTest` (サンプルアプリのサーバーの経路 = 本体を通した添付の保存とダウンロードの入口)) を流した。確認済みの範囲の正本は `Docs/TODO.md` の 1。見つけて直したもの:
 
 - 列名はいつも `"..."` で囲む (`Id` / `Count` は囲まないと `-1002`)・書き込みの数値は文字 + `IEEE754Compatible=true` (JSON の数値の小数は有効数字 6 桁ほどに丸まる)
 - `$apply` の結果は 1 回 10,000 組で続きのリンクが無い → `$orderby` + `$top` / `$skip` で分けて読む
@@ -506,10 +512,11 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 正本は `Docs/TODO.md` の 1 の「まだ確かめていないもの」。ほかに残る細部:
 
 - **オブジェクトフィールド**: 参照で保存したオブジェクトの `$value`・Office などほかの種類・`text/plain` に変わる拡張子が `.txt` のほかにあるか・大きいファイルの上限 (20 MB までは通る)
-- **条件つきの更新**: 複数行の途中の失敗で前の行が戻るか・ロック中の行に当たったとき。成功の応答だけが失われたときの作成 (今は `WriteResultUnknown` にして再送しない)
+- **書き込み**: 成功の応答だけが失われたときの作成 (今は `WriteResultUnknown` にして再送しない)。
+  (ロック中の行は条件つきの更新も 400 / `301` の例外 = `LiveLockTest` で確認済み。複数行の条件つき更新の途中の失敗は、コネクターの条件つきの更新がいつもキーの一致を条件に含み 1 行だけが対象なので当てはまらない)
 - **`$metadata` のほかの形**: 表名の日本語・空白・引用符、Nullable の付き方、`return=representation` の応答と `OData-EntityId`
 - **アカウント**: identityScript の `Get ( CurrentPrivilegeSetName )` との違い
-- **環境**: FileMaker Cloud、Windows 版の FileMaker Server・リバースプロキシを挟んだ構成 (URL の長さの上限など)、ファイルを閉じた状態の応答、索引の言語を変えたフィールドの比較と並び、26.0.3 以外の版
+- **環境**: FileMaker Cloud、Windows 版の FileMaker Server・リバースプロキシを挟んだ構成 (URL の長さの上限など)、ファイルを閉じた状態の応答 (FileMaker Server の管理コンソールの資格情報が要る。開閉のスクリプトは `Local\FMLoginProbe` に用意済み)、索引の言語を変えたフィールドの比較と並び、26.0.3 以外の版
 
 未実装 (コネクターが未対応なだけで、FileMaker の制限ではないもの):
 

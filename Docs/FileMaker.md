@@ -26,7 +26,8 @@ FileMaker Server が無いうちは、手元で動く FileMaker のモックで�
 - **連携用のアカウントを作る**: 対象のファイルに、アプリがつなぐためのアカウントを作ります。そのアカウントの権限セットで、拡張アクセス権 `fmodata` を有効にします
 - **アクセス権を絞る**: 権限セットで、アプリから扱う表・フィールド・レコードだけを読み書きできるようにします。
   コネクターは、そのアカウントで OData に公開されている表を全部見ます (表を設定で並べることはしません)。見せたくない表はアクセス権で外してください
-- **https**: FileMaker Server に正しい SSL 証明書を入れ、`https://` でつながるようにします (パスワードを要求ごとに送るため、コネクターは手元のモック以外への `http://` の接続を受け付けません)
+- **https**: FileMaker Server に正しい SSL 証明書を入れ、`https://` でつながるようにします (パスワードを要求ごとに送るため、コネクターは手元のモック以外への `http://` の接続を受け付けません)。
+  証明書を入れられず、FileMaker Server の既定の自己署名の証明書のまま使うときは、接続文字列に `CertificateThumbprint` を書きます (下の「自己署名の証明書のとき」)
 
 FileMaker で実行される主体は、この連携用のアカウントです。アプリにログインした利用者ごとの権限は、モジュールの権限設定で決めます。
 
@@ -57,8 +58,41 @@ FileMaker で実行される主体は、この連携用のアカウントです�
 | `Password` | ○ | そのアカウントのパスワード |
 | `MaxRows` | | 件数を絞らない読み出しで受け取る行の上限。既定 10000。超えると (黙って切り捨てずに) エラーになります |
 | `TimeoutSeconds` | | 1 回の要求のタイムアウト (秒)。既定 100 |
+| `CertificateThumbprint` | | 信頼するサーバー証明書の拇印 (SHA-256 の 64 桁か SHA-1 の 40 桁の 16 進。`:` と空白は無視・大文字小文字は問わない)。FileMaker Server が自己署名の証明書のときだけ書きます (下の「自己署名の証明書のとき」)。省略すると OS の証明書の検証だけです |
 
 パスワードは DB の接続文字列と同じ扱いにしてください (デザインのファイルやリポジトリに入れない。運用環境では環境変数やシークレットストアから渡す)。
+
+### 自己署名の証明書のとき
+
+FileMaker Server は、正式な証明書を入れるまで既定の自己署名の証明書 (`Claris Self Signed Certificate`) を使います。この証明書は OS の検証に通らないので、そのままではつながりません
+(エラーは `ServiceUnavailable`。下の「エラー」)。社内のネットワークなどで正式な証明書を入れられないときは、その証明書の拇印を `CertificateThumbprint` に書きます。
+
+```
+Provider=FileMaker;Host=https://fms.example.local;Database=Sales;User=clb_api;Password=xxxxxxxx;CertificateThumbprint=<拇印>
+```
+
+- OS の検証に通る証明書は、今までどおりそのまま通ります。通らないときだけ、サーバーの証明書の拇印が `CertificateThumbprint` と一致すれば信頼します
+- 拇印の違う証明書は拒否します (パスワードを送る前に止まります)。証明書の検証を無効にする設定はありません (つなぎ先になりすましたサーバーに連携用のアカウントのパスワードが渡らないように、信頼するのは指定した 1 枚だけです)
+- 桁数・文字が正しくない拇印は、接続を作るときにエラーになります
+- FileMaker Server の証明書を入れ替えた・作り直したら、拇印も書き換えます (書き換えるまでつながりません)。正式な証明書に入れ替えたら、`CertificateThumbprint` は消してかまいません
+- 連携用の接続と、FileMaker のアカウントでのログインの確認 (下の「FileMaker のアカウントでのログイン」) の両方に効きます
+
+拇印の調べ方 (どれも、アプリを動かすマシンから FileMaker Server へつないで、相手が出す証明書を見ます。証明書の作り直しに備えて、FileMaker Server の管理者に拇印を確かめてもらうとより確実です):
+
+- PowerShell (SHA-256。`fms.example.local` を FileMaker Server のホスト名に):
+  ```powershell
+  $tcp = [System.Net.Sockets.TcpClient]::new('fms.example.local', 443)
+  $ssl = [System.Net.Security.SslStream]::new($tcp.GetStream(), $false, { $true })
+  $ssl.AuthenticateAsClient('fms.example.local')
+  [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($ssl.RemoteCertificate).GetCertHashString('SHA256')
+  $ssl.Dispose(); $tcp.Dispose()
+  ```
+- openssl (SHA-256):
+  ```
+  openssl s_client -connect fms.example.local:443 -servername fms.example.local </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+  ```
+  `SHA256 Fingerprint=AB:CD:...` の `=` より後ろをそのまま書けます (`:` は無視します)
+- ブラウザ: `https://<ホスト名>/` を開き、アドレスバーの警告から証明書を表示して、「拇印」(SHA-1) か「SHA-256 フィンガープリント」を写します
 
 ## 3. 組み込み
 
@@ -409,7 +443,7 @@ switch (result.Status)
 | `Authentication` | 認証の失敗・アクセス権が無い (アカウント・パスワード・`fmodata` の拡張アクセス権) |
 | `NotFound` | ファイル・表・レコードが無い。ファイルを開けない (FileMaker のエラー `802`。ファイルが閉じている・無い) も `NotFound` で、メタ情報の更新・ファイルのダウンロードでは「無い」として読み飛ばさずにエラーにします |
 | `InvalidRequest` | 入力・FileMaker の検証のエラー (必須・一意・型・計算フィールドへの書き込みなど)、`MaxRows` の超過、リダイレクトが返った (`Host` の設定を確かめる。要求は処理されていない)、問い合わせの URL が長すぎる (条件の値が長すぎる・項目が多すぎる。上の「1 回の問い合わせの長さ」) |
-| `ServiceUnavailable` | FileMaker Server 側・通信の障害 |
+| `ServiceUnavailable` | FileMaker Server 側・通信の障害。サーバーの証明書を信頼できずに TLS でつながらないときもこれです (自己署名の証明書で `CertificateThumbprint` が無い・拇印が違う。上の「自己署名の証明書のとき」。TLS のバージョンが合わない・相手が TLS でないときも同じ形で、どれも何も送らずに 1 回で失敗します。原因は `InnerException` に入ります) |
 | `WriteResultUnknown` | 書き込みを送ったが、実行されたかどうかが分からない |
 | `Unknown` | 上のどれにも当たらない応答 (JSON でない応答・決まった書式で読めない値など) |
 

@@ -108,3 +108,33 @@ dotnet run --project Source/Example/LowCodeApp.Server --launch-profile http
 - 顧客の「状態」は、FileMaker の値一覧 `顧客ステータス` を写した Enum (`Design/Enums/顧客ステータス.enum.json`) の選択です。画面には表示 (取引中など)、FileMaker には値 (Active など) が入ります
 
 DB とデザインの置き場所は `LowCodeApp.Server/appsettings.Development.json` (`ConnectionStrings:Main`・`DesignFileDirectory`) です。環境変数 `ConnectionStrings__Main`・`DesignFileDirectory` でも上書きできます。
+
+## 実物の FileMaker Server につなぐ
+
+モックの代わりに実物の FileMaker Server につなぐときの手順です。実物のファイルには、モックと同じ名前の表 (`Customers` / `Products` / `Orders` / `OrderLines` / `Staff` / `AuditLog`)・値一覧 `顧客ステータス` / `商品分類`・スクリプト `CountOrders` / `CLBIdentity` と、`fmodata` の拡張アクセス権を持つ連携用のアカウントを用意しておきます。
+
+1. **デザインのプロジェクトを写す**: `Source/Example/Design` をリポジトリの外のフォルダ (例 `C:\Codeer.LowCode.Blazor.Local\FileMakerLive\Design`) に写し、以下はその写しで行います
+   (リポジトリのメタ情報のファイルはモックの定義なので、書き換えない)
+2. **デザイナの設定**: 写しの `designer.settings.Development.json` に、`Main` の DB・デプロイ先を上の「2. デザイナの設定を作る」と同じ形で書きます (別の DB ファイル・別のデプロイ先にしておくと、モック用と混ざりません)
+3. **メタ情報を実物から更新する**: デザイナで写しの `app.clprj` を開き、Tools > FileMaker のメタ情報を更新 を実行します。このときデザイナの `FileMaker` の接続文字列は実物のものにします
+   (パスワードを書いたファイルは、終わったら消すか、リポジトリに入らない場所に置く)。`ServerFiles/filemaker.FileMaker.metadata.json` が実物の定義と値一覧に置き換わります。
+   このメニューの中身は `FileMakerMetadataFile.UpdateAsync(接続, プロジェクトのフォルダ)` なので、デザイナの設定にパスワードを書きたくなければ、環境変数の接続文字列で `FileMakerConnection.FromDataSources` から接続を作ってこれを呼ぶ小さなプログラムでも更新できます
+4. **ログインするユーザーの DB とデプロイ**: 上の「3.」「4.」と同じ手順を写しに対して行います (デザイナを開かずにデプロイするなら `LowCodeApp.Designer.exe deploy <写しのフォルダ>`。デプロイ先の設定に `"AllowCliDeploy": true` が要ります)
+5. **アプリを起動する**: 接続文字列を実物にして、DB とデザインの置き場所を写しのものにします (PowerShell の例)。
+
+```
+$env:ConnectionStrings__FileMaker = "Provider=FileMaker;Host=https://fms.example.local;Database=Sales;User=clb_api;Password=<パスワード>;CertificateThumbprint=<拇印>"
+$env:ConnectionStrings__Main = "Data Source=C:/Codeer.LowCode.Blazor.Local/FileMakerLive/Data/filemaker_live.db;"
+$env:DesignFileDirectory = "C:/Codeer.LowCode.Blazor.Local/FileMakerLive/Designs"
+dotnet run --project Source/Example/LowCodeApp.Server --launch-profile http
+```
+
+FileMaker Server が既定の自己署名の証明書のままなら、`CertificateThumbprint` にその証明書の拇印を書きます (正式な証明書なら要りません。調べ方は [FileMaker.md](FileMaker.md) の「自己署名の証明書のとき」)。
+拇印が無い・違うと、画面の読み書きも FileMaker のアカウントでのログインもつながりません (ログインは「ログインに失敗しました」)。
+
+モックとの違い (サンプルのデザインはモックのデータを前提にしています):
+
+- 実物のファイルに行が無ければ、一覧は空から始まります (モックにだけある `P-100` のファイルなどはありません)。顧客・商品・受注を画面から作って試します
+- 一意の列が 2 つある表 (例 `Staff` の社員コードとメール) は、FileMaker が複合キーで公開するので読み取り専用になります。画面に「新規作成」「保存」「削除」は出ますが、
+  保存・削除は「A table with a composite key cannot be written through a FileMaker data source (table 'Staff').」のエラーになります
+- 自動入力 (シリアル番号・UUID) のキーの列は、実物では読み取り専用の列になることがあります (受注番号・明細のキーは FileMaker が採番します)

@@ -37,9 +37,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             settings.Validate();
             Settings = settings;
             _handler = handler;
-            //リダイレクトには従わない (書き込みが GET に化ける・本文が別のホストへ送られるため)。接続は数分で張り直す (DNS の変更に追従する)
             _http = handler == null
-                ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+                ? new HttpClient(settings.CreateHandler(true))
                 : new HttpClient(handler, false);
             _http.Timeout = TimeSpan.FromSeconds(settings.TimeoutSeconds);
         }
@@ -54,6 +53,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             {
                 var settings = FileMakerConnectionSettings.FromDataSource(dataSource);
                 if (settings == null) continue;
+                //正しくない設定が、同じキーになる既存の接続に相乗りしないよう、先に確かめる
+                settings.Validate();
                 list.Add(_shared.GetOrAdd(settings.GetIdentityKey(), _ => new FileMakerConnection(settings)));
             }
             return list;
@@ -700,6 +701,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     }
                     catch (Exception e) when (e is HttpRequestException || e is TaskCanceledException || e is IOException)
                     {
+                        //TLS の握手が成り立たなかった (多くはサーバー証明書を信頼できないとき。バージョンの不一致・TLS でない相手も同じ形の例外)。要求もパスワードも送られていない。送り直しても直らないので、やり直さず、書き込みも結果不明にしない
+                        if (e is HttpRequestException && e.InnerException is System.Security.Authentication.AuthenticationException)
+                            throw new FileMakerException("Could not establish a TLS connection to FileMaker Server, so nothing was sent. Usually the server certificate is not trusted: install a certificate trusted by this machine on FileMaker Server, or set CertificateThumbprint in the connection string to the thumbprint of its certificate.", FileMakerErrorKind.ServiceUnavailable, e);
                         if (!isRead)
                             throw new FileMakerException("The request was sent to FileMaker but no response was received. Whether it was processed is unknown. Check the record in FileMaker before retrying.", FileMakerErrorKind.WriteResultUnknown, e);
                         if (retry && attempt < MaxAttempts)
@@ -765,7 +769,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         {
             if (_accountHttp != null) return _accountHttp;
             var http = _handler == null
-                ? new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
+                ? new HttpClient(Settings.CreateHandler(false))
                 : new HttpClient(_handler, false);
             http.Timeout = TimeSpan.FromSeconds(Settings.TimeoutSeconds);
             return Interlocked.CompareExchange(ref _accountHttp, http, null) ?? http;
