@@ -34,7 +34,7 @@ Source/
 │   └── FileMakerException.cs
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker/          # クライアント用パッケージ (Razor クラスライブラリ・net8)。FileMakerContainerField (Design / Data / ランタイム / Component)・FileMakerFieldsInitializer
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker.Designer/ # デザイナ用 (WPF)。SpecDocs の登録・メタ情報の更新メニュー・デザイナ用の IDbAccessor
-│   ├── FileMakerDesignerInitializer.cs # Initialize(env) = SpecDocs の登録・FileMakerFieldsInitializer.Initialize() (ツールボックスに出す) / Setup(env) = Tools のメニュー (メタ情報の更新) / CreateConnectors (DbAccessor の Connectors に渡すコネクター。定義はプロジェクトのサーバー専用ファイルから読む)
+│   ├── FileMakerDesignerInitializer.cs # Initialize(env) = SpecDocs の登録・FileMakerFieldsInitializer.Initialize() (ツールボックスに出す) / Setup(env) = Tools のメニュー (メタ情報の更新) とデザインチェックの案内 (FileMaker のデータソースを使うモジュールがあり、そのデータソースの表が 1 つも読めない = メタ情報のファイルが無いとき、データソースごとに 1 件「メタ情報がありません。Tools > FileMaker のメタ情報を更新 を実行」。位置なしの AppSettingsDesignCheckInfo) / CreateConnectors (DbAccessor の Connectors に渡すコネクター。定義はプロジェクトのサーバー専用ファイルから読む)
 │   └── SpecDocs/FileMaker.md           # AI が FileMaker のモジュールを設計するための仕様 (デザイン側のことだけを書く)
 ├── FileMaker.Mock/                                      # FileMaker の OData API のモック (ASP.NET Core・SQLite のインメモリ)。パッケージにしない
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker.Test/     # NUnit。HTTP の偽物 (Harness/FakeFileMaker) の単体テストと、モック (TestServer) + 本体の ModuleDataIO の結合テスト (Mock*Test・Harness/MockHarness)
@@ -42,7 +42,7 @@ Source/
 │   ├── Harness/MockServer.cs          # モックを Kestrel で 127.0.0.1 の空きポートに立てる (要求を数える・止めて立て直す)
 │   ├── Harness/DesignProject.cs       # テストごとの一時フォルダ: Example/Design の写し (手元の designer.settings.Development.json と .ide は写さない) と Main の SQLite (Example/Data/main.sql)
 │   ├── Harness/DesignerSteps.cs       # メタ情報の更新のメニューを押して成功のトーストを待つ・期待値のファイルを FileMakerMetadataFile.UpdateAsync で直接作る
-│   ├── Drivers/DesignerDriver.cs      # 起動 (引数で app.clprj を開く)・メニュー・トースト・MessageWindow・表の定義・表からモジュール作成・デザインチェック
+│   ├── Drivers/DesignerDriver.cs      # 起動 (引数で app.clprj を開く)・メニュー・トースト・MessageWindow・表の定義・表からモジュール作成・デザインチェック (API の直呼びと、メニューと同じ入口で出力の一覧に出して行をダブルクリック)
 │   ├── FileMakerDesignerTest.cs       # モック相手
 │   └── LiveFileMakerDesignerTest.cs   # 実物相手 ([Explicit]・Category Live)
 └── Example/                                             # サンプル (パッケージにしない)。動かし方は Docs/Example.md
@@ -91,8 +91,8 @@ CLB_FILEMAKER_TEST_THUMBPRINT=<拇印> dotnet test Codeer.LowCode.Blazor.Connect
 - デザインはテストごとに `Example/Design` を一時フォルダ (`%TEMP%/FileMakerDesignerTest/<guid>/Design`) に写して開く (リポジトリの `Example/Design` は書き換えない)。写しの `designer.settings.Development.json` (Main = 一時フォルダの SQLite・FileMaker の接続文字列) はテストが書き、終わりにフォルダごと消す
 - 1 回の起動に上限 (120 秒) があり、超えるとそのテストが起動したデザイナだけを止める。待ちは全部タイムアウト付き (既定 30 秒・FileMaker に届かないときのエラーは 60 秒)
 - WebView (Blazor) の中は WPF のラッパーで触れないので、表からのモジュール作成とデザインチェックは対象プロセスの中の API を直接呼ぶ (NetSuite と同じ)
-- モック相手 (7 件): 開く (FileMaker のモジュールを開けてデザインチェック 0 件・開くだけでは要求を送らない)・メタ情報の更新 (ファイルを消して / 中身を変えておいて、同じモックから `FileMakerMetadataFile.UpdateAsync` で直接作ったファイルと同じ内容になる・値一覧も入る)・
-  更新の後の表の列 (型) と表からのモジュール作成・モックを止めた / 誤ったパスワード (モックのもの) の更新 (MessageWindow のエラー・ファイルが変わらない)・メタ情報のファイルが無いときの表示
+- モック相手 (7 件): 開く (FileMaker のモジュールを開けてデザインチェック 0 件 = メタ情報の更新の案内も出ない・開くだけでは要求を送らない)・メタ情報の更新 (ファイルを消して / 中身を変えておいて、同じモックから `FileMakerMetadataFile.UpdateAsync` で直接作ったファイルと同じ内容になる・値一覧も入る)・
+  更新の後の表の列 (型) と表からのモジュール作成・モックを止めた / 誤ったパスワード (モックのもの) の更新 (MessageWindow のエラー・ファイルが変わらない)・メタ情報のファイルが無いときの表示 (デザインチェックが本体の「表が無い」6 件 + メタ情報の更新の案内 1 件・出力の一覧で案内の行の位置の欄は空で、ダブルクリックすると全体設定のタブが開きエラーにならない・Tools のメニューで更新すると 0 件に戻る)
 - 実物相手 (`LiveFileMakerDesignerTest`・`[Explicit]`・読むだけ): 接続先は `Live*Test` と同じ環境変数 (`CLB_FILEMAKER_TEST_PASSWORD` 必須・`CLB_FILEMAKER_TEST_THUMBPRINT` は接続文字列の `CertificateThumbprint`・HOST / DATABASE / USER は既定あり)。
   デザイナは接続文字列を設定のファイルからしか読まないので、一時フォルダの写しの `designer.settings.Development.json` にだけ書き、テストの終わりに (失敗しても) 消す。誤ったパスワードは送らない
 
@@ -327,7 +327,7 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 - ファイル名のデータソース名は、文字 (`char.IsLetterOrDigit`。日本語なども残す)・`_`・`-`・`.` 以外を `_` にする (OS に依らない)
 - `FromProject(projectDirectory)` = デザイナ (`ReadProjectServerFile`。毎回読み、中身が変わっていれば読み直す)。
   `FromDeployedDesign(designFileDirectory)` = アプリ (`GetServerFile`。App.zip の更新日時と大きさが変わったときだけ zip を開く = デプロイし直せば次の要求から新しい定義・再起動不要)
-- ファイルが無ければ表は無い (デザイナに FileMaker の表が出ない・アプリはモジュールの表が無いエラー)。ファイルに無い表は `NotFound` で「メタ情報を更新して (デプロイし直して)」と案内する
+- ファイルが無ければ表は無い (デザイナに FileMaker の表が出ない・アプリはモジュールの表が無いエラー)。デザイナのデザインチェックは本体の「テーブル … が存在しません」(モジュールごと) に加えて、メタ情報の更新の案内をデータソースごとに 1 件出す (`FileMakerDesignerInitializer.CheckMetadata`)。ファイルに無い表は `NotFound` で「メタ情報を更新して (デプロイし直して)」と案内する
 - 更新 (`UpdateAsync(connection, projectDirectory)`。Tools > FileMaker のメタ情報を更新): FileMaker から読み、書く内容を読み直して確かめてから `WriteProjectServerFile` で置き換える
   (途中で失敗しても前のファイルが残る)・同じファイルの更新は直列にする。読んだ定義は差し替えるだけで書き換えない (並行して読む要求がある)
 

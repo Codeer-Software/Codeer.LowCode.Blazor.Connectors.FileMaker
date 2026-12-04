@@ -253,6 +253,23 @@
   ],
   "ValueLists": [
     {
+      "Name": "区分 A/B (テスト)",
+      "Values": [
+        {
+          "Value": "A"
+        },
+        {
+          "Value": "B"
+        },
+        {
+          "Value": "C & D"
+        },
+        {
+          "Value": "E/F"
+        }
+      ]
+    },
+    {
       "Name": "商品分類",
       "Values": [
         {

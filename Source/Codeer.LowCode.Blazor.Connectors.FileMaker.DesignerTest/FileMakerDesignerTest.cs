@@ -65,6 +65,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest
             }
             Thread.Sleep(1000);
 
+            //メタ情報がある通常の状態では、メタ情報の更新の案内も出ない
             Assert.That(designer.RunDesignCheck(), Is.Empty);
             Assert.That(designer.GetOtherVisibleWindows(), Is.Empty, "モーダル (エラー) が出ていない");
             Assert.That(designer.CurrentToast, Is.Null, "エラーのトーストが出ていない");
@@ -205,10 +206,11 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest
         }
 
         [Test]
-        public void メタ情報のファイルが無い状態で開くと表が無くデザインチェックに表が無いという指摘が出る()
+        public void メタ情報のファイルが無い状態で開くとデザインチェックに表が無いという指摘と更新の案内が出て更新すると0件に戻る()
         {
             File.Delete(_project.MetadataFile);
             var designer = Launch();
+            designer.SuspendFileWatcher();
             Thread.Sleep(2000);
 
             Assert.That(designer.GetTables(DataSource), Is.Empty);
@@ -223,16 +225,43 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest
 
             var check = designer.RunDesignCheck();
             foreach (var e in check) TestContext.WriteLine("デザインチェック: " + e);
-            //開いたときの表示は無く (モーダル・トーストなし)、デザインチェックで FileMaker のモジュールごとに「表が無い」の指摘になる
-            //(メタ情報の更新を案内する文言ではない)
-            Assert.That(check, Has.Count.EqualTo(FileMakerModules.Length));
+            //開いたときの表示は無く (モーダル・トーストなし)、デザインチェックで FileMaker のモジュールごとに「表が無い」の指摘 (本体) と、
+            //データソースごとにメタ情報の更新の案内 (このコネクター) が 1 件
+            Assert.That(check, Has.Count.EqualTo(FileMakerModules.Length + 1));
             foreach (var (module, table) in new[] { ("Customer", "Customers"), ("Product", "Products"), ("Order", "Orders"), ("OrderLine", "OrderLines"), ("Staff", "Staff"), ("AuditLog", "AuditLog") })
             {
                 Assert.That(check, Has.One.Contains($" {module}: ").And.Contains($"'{table}'").And.Contains($"'{DataSource}'"));
             }
+            Assert.That(check, Has.One.EqualTo("AppSettingsDesignCheckInfo : " + MissingMetadataMessage(DataSource))
+                .Or.EqualTo("AppSettingsDesignCheckInfo : " + MissingMetadataMessageEnglish(DataSource)));
             Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
+
+            //メニューの Design Check と同じ入口で出力の一覧に出し、案内の行をダブルクリックする (位置を持たない指摘。全体設定のタブが開くだけで、エラーにならない)
+            var rows = designer.RunDesignCheckToOutput(FileMakerModules.Length + 1);
+            foreach (var e in rows) TestContext.WriteLine($"出力の一覧: [{e.CheckerType}] [{e.Position}] {e.Detail}");
+            var index = rows.FindIndex(e => e.Detail == MissingMetadataMessage(DataSource) || e.Detail == MissingMetadataMessageEnglish(DataSource));
+            Assert.That(index, Is.GreaterThanOrEqualTo(0), "案内が出力の一覧にある");
+            Assert.That(rows[index].CheckerType, Is.EqualTo("AppSettings"));
+            Assert.That(rows[index].Position, Is.Empty, "位置の欄は空");
+            Assert.That(designer.IsAppSettingsEditorOpen(), Is.False, "ダブルクリックの前は全体設定のタブは開いていない");
+            designer.DoubleClickOutputRow(index);
+            designer.WaitFor(designer.IsAppSettingsEditorOpen, Timeout, "app settings editor opened");
+            Thread.Sleep(1000);
+            Assert.That(designer.HasExited, Is.False);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty, "ダブルクリックでエラーのモーダルが出ない");
             Assert.That(_mock.RequestCount, Is.EqualTo(0), "ファイルが無くても FileMaker には取りに行かない");
+
+            //案内のとおりに Tools のメニューで更新すると、指摘は無くなる
+            DesignerSteps.UpdateMetadata(designer);
+            Assert.That(designer.RunDesignCheck(), Is.Empty);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
         }
+
+        static string MissingMetadataMessage(string dataSource)
+            => $"FileMaker のデータソース '{dataSource}' のメタ情報がありません。メニューの Tools > FileMaker のメタ情報を更新 を実行してください。";
+
+        static string MissingMetadataMessageEnglish(string dataSource)
+            => $"There is no FileMaker metadata for the data source '{dataSource}'. Run Tools > Update FileMaker Metadata.";
 
         //同じモックから、同じ処理 (FileMakerMetadataFile.UpdateAsync) で作ったファイル
         async Task<JsonNode> ExpectedMetadataAsync()

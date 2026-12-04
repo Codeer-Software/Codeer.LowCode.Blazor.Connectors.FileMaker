@@ -1,5 +1,7 @@
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.DataIO.Connectors;
+using Codeer.LowCode.Blazor.DesignLogic;
+using Codeer.LowCode.Blazor.DesignLogic.Check;
 using Codeer.LowCode.Blazor.Designer.Extensibility;
 using Codeer.LowCode.Blazor.Designer.Views.Windows;
 using Codeer.LowCode.Blazor.SystemSettings;
@@ -43,6 +45,28 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Designer
             _environment = designerEnvironment;
             designerEnvironment.AddMainMenu(() => UpdateMetadata(designerEnvironment), "Tools",
                 IsJapanese ? "FileMaker のメタ情報を更新" : "Update FileMaker Metadata");
+            designerEnvironment.AddCustomDesignCheckHandler(() => CheckMetadata(designerEnvironment));
+        }
+
+        //メタ情報が無い (表が 1 つも読めない) FileMaker のデータソースを使うモジュールがあれば、直し方を伝える
+        //(本体のチェックは「テーブルが存在しません」とだけ言うので、何をすればよいかが分からない)
+        static List<DesignCheckInfo> CheckMetadata(DesignerEnvironment environment)
+        {
+            var result = new List<DesignCheckInfo>();
+            if (string.IsNullOrEmpty(GetProjectDirectory())) return result;
+            var used = environment.GetDesignData().Modules.ToList().Select(e => e.DataSourceName).ToHashSet();
+            foreach (var dataSource in environment.GetDesignerSettings().DataSources)
+            {
+                if (FileMakerConnectionSettings.FromDataSource(dataSource) == null || !used.Contains(dataSource.Name)) continue;
+                if (0 < environment.GetDbInfo(dataSource.Name).Count) continue;
+                result.Add(new AppSettingsDesignCheckInfo
+                {
+                    Message = IsJapanese
+                        ? $"FileMaker のデータソース '{dataSource.Name}' のメタ情報がありません。メニューの Tools > FileMaker のメタ情報を更新 を実行してください。"
+                        : $"There is no FileMaker metadata for the data source '{dataSource.Name}'. Run Tools > Update FileMaker Metadata.",
+                });
+            }
+            return result;
         }
 
         /// <summary>
