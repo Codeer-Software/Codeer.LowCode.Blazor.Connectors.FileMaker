@@ -197,17 +197,40 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                         var (alias, column) = scope.Resolve(@in.Column);
                         var kind = scope.Kind(alias, column);
                         var name = OData.Name(column);
-                        //列の種類で書けない値 (日付の列に時刻のある日時) はどの行とも等しくない
-                        var terms = @in.Values.Select(e => OData.NormalizeFor(kind, e)).Where(e => e != null)
-                            .Select(e => (FilterNode)new TermNode($"{name} eq {OData.Literal(e)}")).ToList();
-                        FilterNode any = terms.Count == 0 ? new ConstNode(false) : terms.Count == 1 ? terms[0] : new OrNode(terms);
-                        return Lift(scope, alias, @in.IsNot ? NotEmptyAnd(name, new NotNode(any)) : any);
+                        //列の種類で書けない値 (日付の列に時刻のある日時) はどの行とも等しくない。
+                        //値の並びは「集めた値との一致」と同じ形にする (値が多い・長いときに要求を分けられる)
+                        var literals = new List<KeyLiteral>();
+                        var seen = new HashSet<string>(StringComparer.Ordinal);
+                        var hasEmpty = false;
+                        foreach (var value in @in.Values)
+                        {
+                            var normalized = OData.NormalizeFor(kind, value);
+                            if (normalized == null) continue;
+                            //長さ 0 の文字は空の値 (FileMaker は区別しない。'' は $filter に書けない)
+                            if (normalized is string { Length: 0 })
+                            {
+                                hasEmpty = true;
+                                continue;
+                            }
+                            var key = OData.KeyText(normalized);
+                            if (seen.Add(key)) literals.Add(new KeyLiteral(key, OData.Literal(normalized)));
+                        }
+                        if (@in.IsNot)
+                        {
+                            //空の行は合わない (本体の約束)。空の値との不一致はその中に含まれる
+                            FilterNode notEmpty = new TermNode($"{name} ne null");
+                            return Lift(scope, alias, literals.Count == 0 ? notEmpty : new AndNode(new List<FilterNode> { notEmpty, new NotNode(new ValuesNode(column, literals)) }));
+                        }
+                        var any = new List<FilterNode>();
+                        if (literals.Count != 0) any.Add(new ValuesNode(column, literals));
+                        if (hasEmpty) any.Add(new TermNode($"{name} eq null"));
+                        return Lift(scope, alias, any.Count == 0 ? new ConstNode(false) : any.Count == 1 ? any[0] : new OrNode(any));
                     }
                 case ConnectorContainsCondition contains:
                     {
                         var (alias, column) = scope.Resolve(contains.Column);
                         var name = OData.Name(column);
-                        var term = new TermNode($"contains({name},{OData.StringLiteral(contains.Text)})");
+                        var term = new TermNode($"contains({name},{OData.ContainsLiteral(contains.Text)})");
                         return Lift(scope, alias, contains.IsNot ? NotEmptyAnd(name, new NotNode(term)) : term);
                     }
                 case ConnectorExistsCondition exists:
@@ -244,6 +267,18 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     ConnectorComparison.NotEqual => new TermNode($"{name} ne null"),
                     ConnectorComparison.GreaterThan or ConnectorComparison.GreaterThanOrEqual => new TermNode($"{name} gt {date}"),
                     _ => new TermNode($"{name} le {date}"),
+                };
+            }
+            //長さ 0 の文字は空の値 (FileMaker は長さ 0 の文字と空を区別せず、'' は $filter に書けない = 実物は -1002)。空はどの文字よりも小さい
+            if (normalized is string { Length: 0 })
+            {
+                return comparison switch
+                {
+                    ConnectorComparison.Equal or ConnectorComparison.LessThanOrEqual => new TermNode($"{name} eq null"),
+                    ConnectorComparison.NotEqual or ConnectorComparison.GreaterThan => new TermNode($"{name} ne null"),
+                    ConnectorComparison.GreaterThanOrEqual => new ConstNode(true),
+                    ConnectorComparison.LessThan => new ConstNode(false),
+                    _ => throw NotSupported($"The comparison '{comparison}'"),
                 };
             }
             var term = new TermNode($"{name} {Operator(comparison)} {OData.Literal(normalized)}");

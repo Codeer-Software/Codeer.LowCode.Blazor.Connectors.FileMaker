@@ -463,7 +463,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             });
             var count = await _connection.ReadCountAsync(_connection.TableUrl("Customer") + "/$count?$filter=Name%20eq%20%27A%27");
             Assert.That(count, Is.EqualTo(42));
-            Assert.That(_fake.Requests.Single().Header("Accept"), Does.Contain("text/plain"));
+            Assert.That(_fake.Requests.Single().Header("Accept"), Does.Not.Contain("text/plain"));
         }
 
         [TestCase("abc")]
@@ -524,6 +524,64 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(e.ErrorCode, Is.EqualTo(expected));
             Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.InvalidRequest));
             Assert.That(e.Message, Does.Contain("(error " + expected + ")"));
+        }
+
+        [Test]
+        public void ファイルを開けない802はNotFound()
+        {
+            //実物 26.0.3: 無いデータベースは HTTP 501 + 802
+            _fake.Override(_ => true, _ => FakeFileMaker.Error(HttpStatusCode.NotImplemented, "802", "(802): Unable to open file"));
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _connection.ReadPageAsync(CustomerUrl))!;
+            Assert.That((e.Kind, e.ErrorCode, e.StatusCode), Is.EqualTo((FileMakerErrorKind.NotFound, "802", (HttpStatusCode?)HttpStatusCode.NotImplemented)));
+            Assert.That(e.Message, Does.Contain("Unable to open file"));
+            //5xx でも ServiceUnavailable としてやり直さない
+            Assert.That(_fake.Requests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void metadataのXMLのエラーからもコードとメッセージを読む()
+        {
+            //実物 26.0.3: 無いデータベースの $metadata は XML のエラー
+            const string xml = """<?xml version="1.0" encoding="utf-8"?><m:error xmlns:m="http://docs.oasis-open.org/odata/ns/metadata"><m:code>802</m:code><m:message>(802): Unable to open file</m:message></m:error>""";
+            _fake.Override(e => e.IsMetadata, _ => new HttpResponseMessage(HttpStatusCode.NotImplemented) { Content = new StringContent(xml, Encoding.UTF8, "application/xml") });
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _connection.GetTableDefinitionsAsync())!;
+            Assert.That((e.Kind, e.ErrorCode), Is.EqualTo((FileMakerErrorKind.NotFound, "802")));
+            Assert.That(e.Message, Does.Contain("(802): Unable to open file"));
+        }
+
+        [Test]
+        public void 長すぎるURLの414はInvalidRequestでURLが長すぎる旨を伝える()
+        {
+            //実物 26.0.3 (Linux) は 8,176 バイトを超える URL に 414 (本文は HTML)
+            _fake.Override(_ => true, _ => new HttpResponseMessage(HttpStatusCode.RequestUriTooLong)
+            {
+                Content = new StringContent("<html><head><title>414 Request-URI Too Large</title></head></html>", Encoding.UTF8, "text/html"),
+            });
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _connection.ReadPageAsync(CustomerUrl))!;
+            Assert.That((e.Kind, e.StatusCode, e.ErrorCode), Is.EqualTo((FileMakerErrorKind.InvalidRequest, (HttpStatusCode?)HttpStatusCode.RequestUriTooLong, string.Empty)));
+            Assert.That(e.Message, Does.Contain("URL is too long").And.Contain("414"));
+            //利用者が直せることを伝える (長すぎる値・多すぎる項目)
+            Assert.That(e.Message, Does.Contain("The condition has a value that is too long, or the request has too many fields."));
+            Assert.That(_fake.Requests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void 送れない長さのURLは送らずにInvalidRequest()
+        {
+            var url = _connection.TableUrl("Customer") + "?$filter=" + new string('a', 60001);
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _connection.ReadPageAsync(url))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.InvalidRequest));
+            Assert.That(e.Message, Does.Contain("URL is too long").And.Contain("The condition has a value that is too long, or the request has too many fields."));
+            Assert.That(_fake.Requests, Is.Empty);
+        }
+
+        [Test]
+        public void 条件つきの更新も送れない長さのURLは送らずにInvalidRequest()
+        {
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _connection.UpdateWhereAsync("Customer", "Name eq '" + new string('a', 60001) + "'", Encoding.UTF8.GetBytes("""{"Name":"X"}""")))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.InvalidRequest));
+            Assert.That(e.Message, Does.Contain("URL is too long"));
+            Assert.That(_fake.Requests, Is.Empty);
         }
 
         [TestCase(HttpStatusCode.BadRequest, FileMakerErrorKind.InvalidRequest)]

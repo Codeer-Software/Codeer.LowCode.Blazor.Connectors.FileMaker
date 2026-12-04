@@ -202,6 +202,21 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(Load().Single(e => e.Name == "Customer").FindColumn("RegionCode")!.ValueList, Is.EqualTo("地域"));
         }
 
+        //ファイルを開けない (802。種類は NotFound) は「値一覧が無い」ではない。値一覧なしで成功させず、更新を失敗にして前のファイルを残す
+        [TestCase("FileMaker_ValueLists")]
+        [TestCase("FileMaker_ValueList_地域")]
+        public async Task 値一覧の読み出し中にファイルを開けない802なら更新は失敗して前のファイルを残す(string table)
+        {
+            await FileMakerMetadataFile.UpdateAsync(_connection, _directory);
+            var before = ReadText();
+
+            SetValueLists();
+            _fake.Override(e => e.Table == table, _ => FakeFileMaker.Error(System.Net.HttpStatusCode.NotImplemented, "802", "(802): Unable to open file"));
+            var e = Assert.ThrowsAsync<FileMakerException>(() => FileMakerMetadataFile.UpdateAsync(_connection, _directory))!;
+            Assert.That((e.Kind, e.ErrorCode), Is.EqualTo((FileMakerErrorKind.NotFound, "802")));
+            Assert.That(ReadText(), Is.EqualTo(before));
+        }
+
         [Test]
         public async Task 値一覧の1つが読めなければその値一覧だけ飛ばす()
         {

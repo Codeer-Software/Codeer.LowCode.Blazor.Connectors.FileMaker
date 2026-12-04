@@ -12,6 +12,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
     /// </summary>
     public class ODataBuilderTest
     {
+        //URL の値の符号化 (カンマは生のまま。OData.ToQueryString と同じ)
+        static string Escape(string value) => OData.EscapeQueryValue(value);
+
         static readonly List<FileMakerTableDefinition> _tables = FileMakerTableDefinition.ParseEdmx(TestMetadata.Edmx);
 
         static Task<FileMakerTableDefinition> GetDefinition(string name)
@@ -57,7 +60,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var read = await Build(Query("Customer", null, "CustomerID", "顧客 名"));
             Assert.That(read.Table, Is.EqualTo("Customer"));
             Assert.That(read.Columns.Select(e => (e.Alias, e.Column)), Is.EqualTo(new[] { ("", "CustomerID"), ("", "顧客 名") }));
-            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Uri.EscapeDataString("CustomerID,\"顧客 名\"")));
+            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Escape("CustomerID,\"顧客 名\"")));
             Assert.That(read.Limit, Is.Null);
             Assert.That(read.Filter, Is.Null);
         }
@@ -75,8 +78,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(read.OrderBy, Is.EqualTo(new[] { "Name desc", "StartDate", "CustomerID" }));
             Assert.That(read.Limit, Is.EqualTo(20));
             Assert.That(read.Offset, Is.EqualTo(40));
-            Assert.That(read.ToQuery(), Is.EqualTo("?$select=Name&$filter=" + Uri.EscapeDataString("(CreditLimit ge 10) and (Name eq 'O''Neil')") +
-                "&$orderby=" + Uri.EscapeDataString("Name desc,StartDate,CustomerID") + "&$top=20&$skip=40"));
+            Assert.That(read.ToQuery(), Is.EqualTo("?$select=Name&$filter=" + Escape("(CreditLimit ge 10) and (Name eq 'O''Neil')") +
+                "&$orderby=" + Escape("Name desc,StartDate,CustomerID") + "&$top=20&$skip=40"));
         }
 
         [Test]
@@ -104,7 +107,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             var read = await Build(Query("Region", Eq("RegionCode", "R-1"), "RegionCode", "RegionName", "CountryID"));
             Assert.That(read.Columns.Select(e => e.Column), Is.EqualTo(new[] { "RegionCode", "RegionName", "CountryID" }));
-            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Uri.EscapeDataString("RegionCode,RegionName,CountryID") + "&$filter=" + Uri.EscapeDataString("RegionCode eq 'R-1'")));
+            Assert.That(read.ToQuery(), Is.EqualTo("?$select=" + Escape("RegionCode,RegionName,CountryID") + "&$filter=" + Escape("RegionCode eq 'R-1'")));
         }
 
         [Test]
@@ -112,7 +115,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             //ROWID / ROWMODID は既定の応答に入らない ($select に書いたときだけ返る)
             var log = await Build(Query("Log", Eq("ROWID", 5m), "ROWID", "Message"));
-            Assert.That(log.ToQuery(), Is.EqualTo("?$select=" + Uri.EscapeDataString("ROWID,Message") + "&$filter=" + Uri.EscapeDataString("ROWID eq 5")));
+            Assert.That(log.ToQuery(), Is.EqualTo("?$select=" + Escape("ROWID,Message") + "&$filter=" + Escape("ROWID eq 5")));
             var customer = await Build(Query("Customer", Eq("CustomerID", "C-1"), "CustomerID", "ROWID", "ROWMODID", "顧客 名"));
             Assert.That(customer.SelectColumns, Does.Contain("ROWID").And.Contain("ROWMODID").And.Contain("顧客 名"));
         }
@@ -132,7 +135,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             query.IncludeTotalCount = true;
             var read = await Build(query);
             Assert.That(read.IncludeTotalCount, Is.True);
-            Assert.That(read.ToCountQuery(), Is.EqualTo("/$count?$filter=" + Uri.EscapeDataString("Name eq 'A'")));
+            Assert.That(read.ToCountQuery(), Is.EqualTo("/$count?$filter=" + Escape("Name eq 'A'")));
             var all = await Build(Query("Customer", null, "Name"));
             Assert.That(all.IncludeTotalCount, Is.False);
             Assert.That(all.ToCountQuery(), Is.EqualTo("/$count"));
@@ -205,7 +208,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 部分一致は文字をそのままリテラルにしてcontainsにする()
         {
             var escape = (char)1;
-            Assert.That(await Filter(Contains("Name", $"a%b_c{escape}'d")), Is.EqualTo($"contains(Name,'a%b_c{escape}''d')"));
+            //実物の contains は % _ をワイルドカード、\ をエスケープとして読むので、前に \ を付けて文字にする
+            Assert.That(await Filter(Contains("Name", $"a%b_c{escape}'d\\e")), Is.EqualTo($"contains(Name,'a\\%b\\_c{escape}''d\\\\e')"));
         }
 
         [Test]
@@ -219,9 +223,159 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         {
             Assert.That(await Filter(In("RegionCode", false, "A", "B")), Is.EqualTo("(RegionCode eq 'A') or (RegionCode eq 'B')"));
             //否定は列が空の行に合わない
-            Assert.That(await Filter(In("RegionCode", true, "A", "B")), Is.EqualTo("(RegionCode ne null) and (not ((RegionCode eq 'A') or (RegionCode eq 'B')))"));
+            Assert.That(await Filter(In("RegionCode", true, "A", "B")), Is.EqualTo("(RegionCode ne null) and ((RegionCode eq null) or not ((RegionCode eq 'A') or (RegionCode eq 'B')))"));
             Assert.That(await Filter(In("RegionCode", false, "A")), Is.EqualTo("RegionCode eq 'A'"));
-            Assert.That(await Filter(In("RegionCode", true, "A")), Is.EqualTo("(RegionCode ne null) and (not (RegionCode eq 'A'))"));
+            Assert.That(await Filter(In("RegionCode", true, "A")), Is.EqualTo("(RegionCode ne null) and ((RegionCode eq null) or not (RegionCode eq 'A'))"));
+        }
+
+        //長さ 0 の文字は空の値として書く ('' は実物の $filter に書けない = -1002。FileMaker は長さ 0 の文字と空を区別しない)。空はどの文字よりも小さい
+        [TestCase(ConnectorComparison.Equal, "Name eq null")]
+        [TestCase(ConnectorComparison.NotEqual, "Name ne null")]
+        [TestCase(ConnectorComparison.GreaterThan, "Name ne null")]
+        [TestCase(ConnectorComparison.LessThanOrEqual, "Name eq null")]
+        [TestCase(ConnectorComparison.GreaterThanOrEqual, null)]
+        [TestCase(ConnectorComparison.LessThan, "")]
+        public async Task 長さ0の文字との比較は空の値として書く(ConnectorComparison comparison, string? expected)
+        {
+            var read = await BuildWhere(Cmp("Name", comparison, string.Empty));
+
+            //null = 条件なし (全部の行)・"" = 合う行なし (要求を送らない)
+            Assert.That(read.IsEmpty, Is.EqualTo(expected == string.Empty));
+            if (expected != string.Empty) Assert.That(read.Filter, Is.EqualTo(expected));
+            Assert.That(read.ToQuery(), Does.Not.Contain("%27%27"));
+        }
+
+        [Test]
+        public async Task 長さ0の文字を含むInとNotIn()
+        {
+            Assert.That(await Filter(In("Name", false, "", "A", "A")), Is.EqualTo("(Name eq 'A') or (Name eq null)"));
+            Assert.That(await Filter(In("Name", false, "")), Is.EqualTo("Name eq null"));
+            //否定は空でない行だけ (空の値との不一致はその中に含まれる)
+            Assert.That(await Filter(In("Name", true, "", "A")), Is.EqualTo("(Name ne null) and ((Name eq null) or not (Name eq 'A'))"));
+            Assert.That(await Filter(In("Name", true, "")), Is.EqualTo("Name ne null"));
+        }
+
+        [Test]
+        public void 値の量はURLにしたときのバイト数()
+        {
+            //集めた値 1 つは "(列 eq 値) or " を URL にした長さ
+            Assert.That(OData.ValueCost("Name", OData.Literal("A")), Is.EqualTo(Escape("(Name eq 'A') or ").Length));
+            var longText = OData.Literal(new string('x', 3000));
+            Assert.That(OData.ValueCost("Name", longText), Is.EqualTo(Escape($"(Name eq {longText}) or ").Length));
+            //日本語は URL で 1 文字 9 バイト。列名も符号化した長さ
+            Assert.That(OData.ValueCost("Name", OData.Literal(new string('あ', 1000))), Is.GreaterThan(9000));
+            Assert.That(OData.ValueCost("顧客 名", "'x'"), Is.EqualTo(Escape("(\"顧客 名\" eq 'x') or ").Length));
+            //比較 1 つは "(比較) and " の長さ以上
+            Assert.That(OData.TermCost("Name eq 'A'"), Is.GreaterThanOrEqualTo(Escape("(Name eq 'A') and ").Length));
+            Assert.That(OData.TermCost("\"顧客 名\" ne null"), Is.GreaterThanOrEqualTo(Escape("(\"顧客 名\" ne null) and ").Length));
+        }
+
+        [Test]
+        public void selectの長さは問い合わせにしたときの長さ()
+        {
+            Assert.That(OData.SelectLength(Array.Empty<string>()), Is.EqualTo(0));
+            //"&$select=..." の長さ (重なる列は 1 つ)
+            Assert.That(OData.SelectLength(new[] { "CustomerID", "顧客 名", "CustomerID" }),
+                Is.EqualTo(OData.ToQueryString(new() { ("$select", "CustomerID,\"顧客 名\"") }).Length));
+            var japanese = Enumerable.Range(0, 30).Select(i => "とても長い日本語の項目名その" + i).ToList();
+            Assert.That(OData.SelectLength(japanese), Is.EqualTo(OData.ToQueryString(new() { ("$select", string.Join(",", japanese.Select(OData.Name))) }).Length));
+        }
+
+        [Test]
+        public void filterに使える量は上限から表のURLとほかの問い合わせを引いた残りで最低MinFilterRoom()
+        {
+            var tableUrl = "https://fms.example.com/fmi/odata/v4/Sales/Customer";
+            Assert.That(OData.FilterRoom(tableUrl, 0), Is.EqualTo(OData.MaxUrlBytes - tableUrl.Length - 10));
+            Assert.That(OData.FilterRoom(tableUrl, 500), Is.EqualTo(OData.MaxUrlBytes - tableUrl.Length - 510));
+            //ほかの問い合わせだけで上限に近くても、条件を 1 つずつは送れるだけ残す
+            Assert.That(OData.FilterRoom(tableUrl, OData.MaxUrlBytes), Is.EqualTo(OData.MinFilterRoom));
+
+            //room ちょうどの $filter を足した URL 全体が上限以内 (?$select=...&$filter=...)
+            var select = OData.ToQueryString(new() { ("$select", "CustomerID,\"顧客 名\"") });
+            var room = OData.FilterRoom(tableUrl, select.Length);
+            var url = tableUrl + OData.ToQueryString(new() { ("$select", "CustomerID,\"顧客 名\""), ("$filter", new string('x', room)) });
+            Assert.That(url.Length, Is.LessThanOrEqualTo(OData.MaxUrlBytes));
+        }
+
+        //条件の量 (ODataExecutor が要求に書けるかを決める見積もり)。Fits は量が room 以下なら真なので、真になる一番小さい room
+        static int Cost(FilterNode filter)
+        {
+            int low = 0, high = 1_000_000;
+            while (low < high)
+            {
+                var middle = (low + high) / 2;
+                if (ODataExecutor.Fits(filter, middle)) high = middle;
+                else low = middle + 1;
+            }
+            return low;
+        }
+
+        static IEnumerable<object> Values(string head, int count) => Enumerable.Range(0, count).Select(i => (object)(head + i));
+
+        static IEnumerable<TestCaseData> EstimateCases()
+        {
+            yield return new TestCaseData(In("Name", false, "A")).SetArgDisplayNames("In 1 つ");
+            yield return new TestCaseData(In("Name", false, Values("V", 200).ToArray())).SetArgDisplayNames("In 200 個");
+            yield return new TestCaseData(In("Name", true, Values("V", 200).ToArray())).SetArgDisplayNames("NotIn 200 個");
+            yield return new TestCaseData(In("Name", true, "A")).SetArgDisplayNames("NotIn 1 つ");
+            yield return new TestCaseData(In("Name", false, "", "A", "B")).SetArgDisplayNames("In 空の値つき");
+            yield return new TestCaseData(In("顧客 名", false, Values("日本語の値 ", 50).ToArray())).SetArgDisplayNames("日本語の列名の In");
+            yield return new TestCaseData(In("顧客 名", true, Values("日本語の値 ", 50).ToArray())).SetArgDisplayNames("日本語の列名の NotIn");
+            yield return new TestCaseData(In("Name", false, new string('x', 3000), "O'Neil", "記号 &=?#%+")).SetArgDisplayNames("長い値と記号の In");
+            yield return new TestCaseData(And(In("顧客 名", true, Values("値", 30).ToArray()), Contains("Name", "a%_", true), Eq("StartDate", new DateOnly(2026, 1, 2))))
+                .SetArgDisplayNames("NotIn と部分一致の否定と日付の比較の and");
+            yield return new TestCaseData(Or(In("Name", false, Values("V", 40).ToArray()), Eq("顧客 名", "x"), IsNull("CreditLimit")))
+                .SetArgDisplayNames("In と比較の or");
+        }
+
+        //見積もり (量) が、実際に $filter にして URL に符号化した長さ以上 (= 上界) であること
+        [TestCaseSource(nameof(EstimateCases))]
+        public async Task 条件の量は実際のfilterの長さ以上(ConnectorCondition condition)
+        {
+            var where = (await BuildWhere(condition)).Where!;
+            Assert.That(OData.HasValues(where), Is.True);
+            var rendered = Escape(OData.Render(where, true)).Length;
+            Assert.That(Cost(where), Is.GreaterThanOrEqualTo(rendered));
+        }
+
+        [Test]
+        public void 集めた値のnotに足す量は列が空の行を明示する部分の長さ以上()
+        {
+            foreach (var column in new[] { "Name", "顧客 名", "とても長い日本語の項目名" })
+            {
+                var values = new ValuesNode(column, new List<KeyLiteral> { new("a", "'a'"), new("b", "'b'") });
+                var not = Escape(OData.Render(new NotNode(values), true)).Length;
+                var plain = Escape(OData.Render(values, true)).Length;
+                Assert.That(OData.NotValuesCost(column), Is.GreaterThanOrEqualTo(not - plain), column);
+            }
+        }
+
+        [Test]
+        public void 値は量の合計が上限までの組に分け上限を超える値はそれだけの組()
+        {
+            var costs = new[] { 1, 1, 30, 25, 60, 1, 49 };
+            var batches = OData.Batches(Enumerable.Range(0, costs.Length), i => costs[i], 50);
+
+            Assert.That(batches, Is.EqualTo(new[] { new[] { 0, 1, 2 }, new[] { 3 }, new[] { 4 }, new[] { 5, 6 } }));
+            Assert.That(OData.Batches(Enumerable.Range(0, 300), _ => 1, 50).Select(e => e.Count), Is.EqualTo(Enumerable.Repeat(50, 6)));
+            Assert.That(OData.Batches(Enumerable.Empty<int>(), _ => 1, 50), Is.Empty);
+        }
+
+        [Test]
+        public async Task 量が上限を超える条件は1回の要求に書けない()
+        {
+            var room = OData.FilterRoom("https://fms.example.com/fmi/odata/v4/Sales/Customer", 0);
+            //短い値は 100 個を超えても 1 回に書ける (数でなく URL の長さで決める)
+            var shortValues = In("Name", false, Enumerable.Range(0, 200).Select(i => (object)("V" + i.ToString("00000"))).ToArray());
+            var manyValues = In("Name", false, Enumerable.Range(0, 300).Select(i => (object)("V" + i.ToString("00000"))).ToArray());
+            var longValues = In("Name", false, new string('x', 3000), new string('y', 3000), new string('z', 3000));
+
+            Assert.That(ODataExecutor.Fits((await BuildWhere(shortValues)).Where, room), Is.True);
+            Assert.That(ODataExecutor.Fits((await BuildWhere(manyValues)).Where, room), Is.False);
+            //値 3 つでも、URL にして長ければ分ける
+            Assert.That(ODataExecutor.Fits((await BuildWhere(longValues)).Where, room), Is.False);
+            //集めた値の無い条件は分けられないので、長くてもそのまま書く
+            Assert.That(ODataExecutor.Fits((await BuildWhere(Eq("Name", new string('x', 9000)))).Where, room), Is.True);
         }
 
         [Test]
@@ -305,7 +459,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That((await BuildWhere(And(Eq("StartDate", timed), Eq("Name", "x")))).IsEmpty, Is.True);
             //In の一部だけが時刻入り
             Assert.That(await Filter(In("StartDate", false, timed, date)), Is.EqualTo("StartDate eq 2026-01-03"));
-            Assert.That(await Filter(In("StartDate", true, timed, date)), Is.EqualTo("(StartDate ne null) and (not (StartDate eq 2026-01-03))"));
+            Assert.That(await Filter(In("StartDate", true, timed, date)), Is.EqualTo("(StartDate ne null) and ((StartDate eq null) or not (StartDate eq 2026-01-03))"));
         }
 
         [TestCase("ne", true)]
@@ -604,12 +758,46 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var plan = await Aggregate(AggregateQuery());
             var measures = plan.Measures.Where(e => e.Column?.Alias == ODataBuilder.MainAlias).ToList();
 
-            var apply = ODataExecutor.ApplyText(plan, OData.Fold(plan.Where!), new List<string> { "RegionCode" }, measures);
+            var apply = ODataExecutor.ApplyText(plan, new List<string> { "RegionCode" }, measures);
 
             //件数はキーの列の countdistinct (キーは重ならず空でない)
-            Assert.That(apply, Is.EqualTo("filter(CreditLimit gt 5)/groupby((RegionCode),aggregate(CustomerID with countdistinct as clb_n,CreditLimit with sum as clb_m0,Name with countdistinct as clb_m1))"));
-            var noGroup = ODataExecutor.ApplyText(plan, null, new List<string>(), new List<AggregateValue> { new(AggregateFunction.Avg, new AggregateColumn("", "顧客 名")) });
+            Assert.That(apply, Is.EqualTo("groupby((RegionCode),aggregate(CustomerID with countdistinct as clb_n,CreditLimit with sum as clb_m0,Name with countdistinct as clb_m1))"));
+            //条件は $filter に書く (実物は $apply の filter(...) を断る)
+            Assert.That(ODataExecutor.ApplyQuery(plan, OData.Fold(plan.Where!), new List<string> { "RegionCode" }, measures),
+                Is.EqualTo("?$filter=" + Escape("CreditLimit gt 5") + "&$apply=" + Escape(apply)));
+            var noGroup = ODataExecutor.ApplyText(plan, new List<string>(), new List<AggregateValue> { new(AggregateFunction.Avg, new AggregateColumn("", "顧客 名")) });
             Assert.That(noGroup, Is.EqualTo("aggregate(CustomerID with countdistinct as clb_n,\"顧客 名\" with average as clb_m0)"));
+        }
+
+        [Test]
+        public async Task 条件の無い集計の要求はapplyだけでfilterの変換を書かない()
+        {
+            var plan = await Aggregate(AggregateQuery());
+            var measures = plan.Measures.Where(e => e.Column?.Alias == ODataBuilder.MainAlias).ToList();
+
+            var query = ODataExecutor.ApplyQuery(plan, null, new List<string> { "RegionCode", "Name" }, measures);
+
+            Assert.That(query, Is.EqualTo("?$apply=" + Escape("groupby((RegionCode,Name),aggregate(CustomerID with countdistinct as clb_n,CreditLimit with sum as clb_m0,Name with countdistinct as clb_m1))")));
+            Assert.That(query, Does.Contain("$apply=groupby").And.Contain("RegionCode,Name").And.Not.Contain("filter").And.Not.Contain("%2C"));
+        }
+
+        [Test]
+        public void 問い合わせのカンマとコロンは符号化しない()
+        {
+            var query = OData.ToQueryString(new()
+            {
+                ("$select", "CustomerID,Name"),
+                ("$filter", "contains(Name,'a,b:c') and (LastModified ge 2026-12-02T00:00:00Z)"),
+                ("$orderby", "Name desc,CustomerID"),
+            });
+
+            //実物は区切りのカンマ・日時のコロンの %2C / %3A を断る。文字の値の中は生でも同じ
+            Assert.That(query, Does.StartWith("?$select=CustomerID,Name&$filter=contains"));
+            Assert.That(query, Does.Contain("Name,%27a,b:c%27").And.Contain("%20ge%202026-12-02T00:00:00Z").And.EndWith("&$orderby=Name%20desc,CustomerID"));
+            Assert.That(query, Does.Not.Contain("%2C").And.Not.Contain("%3A"));
+            //ほかの記号は符号化する (戻すと元の文字)
+            Assert.That(query, Does.Not.Contain(" ").And.Not.Contain("'"));
+            Assert.That(Uri.UnescapeDataString(query), Is.EqualTo("?$select=CustomerID,Name&$filter=contains(Name,'a,b:c') and (LastModified ge 2026-12-02T00:00:00Z)&$orderby=Name desc,CustomerID"));
         }
 
         [Test]

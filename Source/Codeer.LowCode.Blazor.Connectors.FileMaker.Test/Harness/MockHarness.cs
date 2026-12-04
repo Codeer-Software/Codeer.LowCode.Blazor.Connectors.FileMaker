@@ -104,7 +104,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
         static LinkFieldDesign Link(string name, string column, string module, string display)
             => new() { Name = name, DbColumn = column, SearchCondition = new SearchCondition(module), ValueVariable = "Id.Value", DisplayTextVariable = display };
 
-        static DesignData CreateDesign()
+        internal static DesignData CreateDesign()
         {
             var d = new DesignData();
             var modules = (IEditableModuleDesign)d.Modules;

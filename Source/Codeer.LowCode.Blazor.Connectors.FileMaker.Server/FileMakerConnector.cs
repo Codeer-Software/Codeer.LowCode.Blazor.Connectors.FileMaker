@@ -79,7 +79,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return rows;
         }
 
-        //結合先の行: 結合元の値を集めて 50 個ずつ読み、値で突き合わせる (同じ値の行が複数あれば最初の 1 行)。
+        //結合先の行: 結合元の値を集めて URL に収まる数ずつ読み、値で突き合わせる (同じ値の行が複数あれば最初の 1 行)。
         //読む行は合わせて MaxRows まで (超えたらエラー。結合先の列が一意でない結合で、ほかの読み出しと同じく上限なしに読まない)
         internal static async Task<List<Dictionary<string, object?>?>> ReadJoinAsync(FileMakerConnection connection, ODataJoin join, List<Dictionary<string, object?>?> sourceRows)
         {
@@ -98,9 +98,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             }
 
             var found = new Dictionary<string, Dictionary<string, object?>>(StringComparer.Ordinal);
-            for (var start = 0; start < keys.Count; start += OData.JoinBatchSize)
+            //1 回の $filter に入れる値は URL での長さで区切る
+            var room = OData.FilterRoom(connection.TableUrl(join.Table), OData.SelectLength(join.SelectColumns));
+            foreach (var batch in OData.Batches(keys, e => OData.ValueCost(join.DestinationColumn, e.Literal), room))
             {
-                var batch = keys.Skip(start).Take(OData.JoinBatchSize).ToList();
                 var query = OData.ToQueryString(new()
                 {
                     ("$filter", OData.JoinFilter(join.DestinationColumn, batch.Select(e => e.Literal))),
@@ -240,10 +241,15 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             var body = CreateBody(definition, command.Values, false);
             var key = GetKeyLiteral(definition, command.Key[0].Value);
             //送る列が無い (オブジェクトフィールドの読んだままの値だけ) なら書かない。行があるかだけ数えて返す
-            if (IsEmptyBody(body)) return new ConnectorUpdateResult { IsUpdated = await CountAsync(definition, command) != 0 };
-            //キーのほかに条件 (楽観ロックの版・削除済みでないこと) が付いた更新は、条件に合う行があるかを先に数えて ($count) 確かめてから、キー指定で書く。
-            //確かめてから書くまでの間に別の更新が入ることは防げない。$filter つきの PATCH は公式にあるが、何行変わったかの返り方を実物で確かめるまで使わない
-            if ((command.ExpectedVersion != null || command.Where != null) && await CountAsync(definition, command) == 0) return new ConnectorUpdateResult { IsUpdated = false };
+            if (IsEmptyBody(body)) return new ConnectorUpdateResult { IsUpdated = await ODataExecutor.CountAsync(_connection, command.TableName, await UpdateFilterAsync(definition, command)) != 0 };
+            //キーのほかに条件 (楽観ロックの版・削除済みでないこと) が付いた更新は、条件つきの PATCH 1 回で書く (条件の判定と書き込みの間に別の更新が入らない)。
+            //合う行が無ければ 0 件で、行は作られない (実物 26.0.3 で確認)
+            if (command.ExpectedVersion != null || command.Where != null)
+            {
+                var filter = OData.Fold(await UpdateFilterAsync(definition, command));
+                if (filter is ConstNode constant && !constant.Value) return new ConnectorUpdateResult { IsUpdated = false };
+                return new ConnectorUpdateResult { IsUpdated = await _connection.UpdateWhereAsync(command.TableName, OData.Render(filter, true), body) != 0 };
+            }
             return new ConnectorUpdateResult { IsUpdated = await _connection.UpdateAsync(command.TableName, key, body) };
         }
 
@@ -276,8 +282,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return literal;
         }
 
-        //更新のキー・版・条件に合う行の数
-        async Task<int> CountAsync(FileMakerTableDefinition definition, ConnectorUpdateCommand command)
+        //更新の対象の行の条件 (キー・版・条件)
+        async Task<FilterNode> UpdateFilterAsync(FileMakerTableDefinition definition, ConnectorUpdateCommand command)
         {
             var scope = await ODataBuilder.ScopeAsync(new ConnectorRowSource { TableName = command.TableName }, GetDefinitionAsync);
             var conditions = new List<ConnectorCondition>
@@ -295,7 +301,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             if (command.Where != null) conditions.Add(command.Where);
             var filter = await ODataBuilder.WhereAsync(conditions.Count == 1 ? conditions[0] : new ConnectorAndCondition { Conditions = conditions }, scope, GetDefinitionAsync);
             if (OData.HasInSet(filter)) throw new FileMakerException($"The condition of the update is not supported for a FileMaker data source (table '{definition.Name}').");
-            return await ODataExecutor.CountAsync(_connection, command.TableName, filter);
+            return filter;
         }
 
         static bool IsEmptyBody(byte[] body) => body.Length == 2 && body[0] == (byte)'{' && body[1] == (byte)'}';

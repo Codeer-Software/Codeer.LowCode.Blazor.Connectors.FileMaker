@@ -1,6 +1,7 @@
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness;
 using Codeer.LowCode.Blazor.DataIO;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.DesignLogic;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
@@ -384,9 +385,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var row = _h.Mock.GetRow("Orders", 1003)!;
             Assert.That(row["Note"], Is.EqualTo("ロックつき"));
             Assert.That(row["Version"], Is.EqualTo(4m));
-            //先に条件に合う行を数えてから PATCH
-            var count = _h.Mock.Requests.Last(e => e.Segments.Count == 3 && e.Segments[2] == "$count");
-            Assert.That(count.Query["$filter"], Is.EqualTo("(OrderID eq 1003) and (Version eq 3)"));
+            //件数を数えずに、キーと版を $filter に書いた PATCH {表} 1 回 (If-Match なし)
+            var patch = _h.WriteRequests.Single();
+            Assert.That((patch.Method, patch.Segments[1]), Is.EqualTo(("PATCH", "Orders")));
+            Assert.That(patch.Query["$filter"], Is.EqualTo("(OrderID eq 1003) and (Version eq 3)"));
+            Assert.That(patch.IfMatch, Is.Null);
+            Assert.That(BodyText(patch), Is.EqualTo(new Dictionary<string, string> { ["Note"] = "\"ロックつき\"", ["Version"] = "4" }));
+            Assert.That(_h.Mock.Requests.Where(e => e.Segments.Count == 3 && e.Segments[2] == "$count"), Is.Empty);
         }
 
         [Test]
@@ -399,9 +404,105 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             });
 
             Assert.That(result.ExceptionMessage, Is.Not.Empty);
-            Assert.That(_h.WriteRequests, Is.Empty);
+            //条件つきの PATCH は 0 件で、行は変わらない
+            var patch = _h.WriteRequests.Single();
+            Assert.That((patch.Method, patch.Segments[1]), Is.EqualTo(("PATCH", "Orders")));
+            Assert.That(patch.Query["$filter"], Is.EqualTo("(OrderID eq 1003) and (Version eq 2)"));
             var row = _h.Mock.GetRow("Orders", 1003)!;
             Assert.That((row["Note"], row["Version"]), Is.EqualTo(("午前中に配送", 3m)));
+        }
+
+        [Test]
+        public async Task 楽観ロックつきの無いキーの更新は失敗し行は作られない()
+        {
+            var result = await UpdateAsync("OrderLocked", "9999", e =>
+            {
+                e.Fields["Note"] = new TextFieldData { Value = "無い行" };
+                e.Fields[SystemFieldNames.OptimisticLocking] = new OptimisticLockingFieldData { Value = MultiTypeValue.Create(1m) };
+            });
+
+            Assert.That(result.ExceptionMessage, Is.Not.Empty);
+            Assert.That(_h.WriteRequests.Single().Query["$filter"], Is.EqualTo("(OrderID eq 9999) and (Version eq 1)"));
+            Assert.That(_h.Rows("Orders"), Has.Count.EqualTo(25));
+            Assert.That(_h.Mock.GetRow("Orders", 9999), Is.Null);
+        }
+
+        [Test]
+        public async Task 同じ版からの2つの更新は片方だけが通る()
+        {
+            //画面を 2 つ開いて同じ版 (3) から保存した。先の保存で版が 4 になるので、後の保存は 0 件で失敗する
+            var first = await UpdateAsync("OrderLocked", "1003", e =>
+            {
+                e.Fields["Note"] = new TextFieldData { Value = "先の保存" };
+                e.Fields[SystemFieldNames.OptimisticLocking] = new OptimisticLockingFieldData { Value = MultiTypeValue.Create(3m) };
+            });
+            var second = await UpdateAsync("OrderLocked", "1003", e =>
+            {
+                e.Fields["Note"] = new TextFieldData { Value = "後の保存" };
+                e.Fields[SystemFieldNames.OptimisticLocking] = new OptimisticLockingFieldData { Value = MultiTypeValue.Create(3m) };
+            });
+
+            AssertSucceeded(first);
+            Assert.That(second.ExceptionMessage, Is.Not.Empty);
+            var row = _h.Mock.GetRow("Orders", 1003)!;
+            Assert.That((row["Note"], row["Version"]), Is.EqualTo(("先の保存", 4m)));
+        }
+
+        [Test]
+        public async Task 同じ版で同時に送った2つの条件つきの更新は片方だけが通る()
+        {
+            //条件の判定と書き込みが 1 要求の中なので、確かめてから書くまでの間に別の更新が入らない
+            static ConnectorUpdateCommand Command(string note) => new()
+            {
+                TableName = "Orders",
+                Key = new() { new ConnectorColumnValue { ColumnName = "OrderID", Value = 1003m } },
+                Values = new() { new ConnectorColumnValue { ColumnName = "Note", Value = note }, new ConnectorColumnValue { ColumnName = "Version", Value = 4m } },
+                ExpectedVersion = new ConnectorColumnValue { ColumnName = "Version", Value = 3m },
+            };
+
+            var results = await Task.WhenAll(Enumerable.Range(0, 2).Select(i => Task.Run(() => _h.Connector.UpdateAsync(Command("同時" + i)))));
+
+            Assert.That(results.Count(e => e.IsUpdated), Is.EqualTo(1));
+            var winner = "同時" + Array.FindIndex(results, e => e.IsUpdated);
+            var row = _h.Mock.GetRow("Orders", 1003)!;
+            Assert.That((row["Note"], row["Version"]), Is.EqualTo((winner, 4m)));
+            Assert.That(_h.WriteRequests, Has.Count.EqualTo(2));
+        }
+
+        [Test]
+        public async Task 版が空の楽観ロックは列が空の行だけを更新する()
+        {
+            //版を空にしておく (条件の無い更新)
+            Assert.That((await _h.Connector.UpdateAsync(new ConnectorUpdateCommand
+            {
+                TableName = "Orders",
+                Key = new() { new ConnectorColumnValue { ColumnName = "OrderID", Value = 1004m } },
+                Values = new() { new ConnectorColumnValue { ColumnName = "Version", Value = null } },
+            })).IsUpdated, Is.True);
+            static ConnectorUpdateCommand Command(object? expected) => new()
+            {
+                TableName = "Orders",
+                Key = new() { new ConnectorColumnValue { ColumnName = "OrderID", Value = 1004m } },
+                Values = new() { new ConnectorColumnValue { ColumnName = "Note", Value = "版が空" } },
+                ExpectedVersion = new ConnectorColumnValue { ColumnName = "Version", Value = expected },
+            };
+
+            //版が空の行に「版 = 1」は合わない
+            Assert.That((await _h.Connector.UpdateAsync(Command(1m))).IsUpdated, Is.False);
+            Assert.That(_h.Mock.GetRow("Orders", 1004)!["Note"], Is.Null);
+            //「版が空」は合う
+            Assert.That((await _h.Connector.UpdateAsync(Command(null))).IsUpdated, Is.True);
+            Assert.That(_h.Mock.GetRow("Orders", 1004)!["Note"], Is.EqualTo("版が空"));
+            Assert.That(_h.WriteRequests.Last().Query["$filter"], Is.EqualTo("(OrderID eq 1004) and (Version eq null)"));
+            //版のある行に「版が空」は合わない
+            Assert.That((await _h.Connector.UpdateAsync(new ConnectorUpdateCommand
+            {
+                TableName = "Orders",
+                Key = new() { new ConnectorColumnValue { ColumnName = "OrderID", Value = 1003m } },
+                Values = new() { new ConnectorColumnValue { ColumnName = "Note", Value = "x" } },
+                ExpectedVersion = new ConnectorColumnValue { ColumnName = "Version", Value = null },
+            })).IsUpdated, Is.False);
+            Assert.That(_h.Mock.GetRow("Orders", 1003)!["Note"], Is.EqualTo("午前中に配送"));
         }
 
         [Test]
@@ -411,14 +512,29 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             AssertSucceeded(result);
             Assert.That(_h.Mock.GetRow("Orders", 1002)!["Deleted"], Is.EqualTo(1m));
+            //キーと「削除済みでない」を $filter に書いた PATCH {表} 1 回
             var patch = _h.WriteRequests.Single();
-            Assert.That((patch.Method, patch.Segments[1]), Is.EqualTo(("PATCH", "Orders(1002)")));
+            Assert.That((patch.Method, patch.Segments[1]), Is.EqualTo(("PATCH", "Orders")));
+            Assert.That(patch.Query["$filter"], Does.StartWith("(OrderID eq 1002) and "));
+            Assert.That(patch.IfMatch, Is.Null);
             Assert.That(BodyText(patch), Is.EqualTo(new Dictionary<string, string> { ["Deleted"] = "1" }));
             Assert.That(await DetailAsync("OrderSoft", "1002"), Is.Null);
-            //論理削除済みの行の削除は書かずに失敗
+            //論理削除済みの行の削除は条件に合わず 0 件で失敗 (行は変わらない)
             _h.Mock.ClearRequests();
+            var before = _h.Mock.GetRow("Orders", 1006)!;
             Assert.That((await DeleteAsync("OrderSoft", "1006")).ExceptionMessage, Is.Not.Empty);
-            Assert.That(_h.WriteRequests, Is.Empty);
+            Assert.That(_h.WriteRequests.Single().Segments[1], Is.EqualTo("Orders"));
+            Assert.That(_h.Mock.GetRow("Orders", 1006), Is.EqualTo(before));
+        }
+
+        [Test]
+        public async Task 論理削除済みの行の更新は0件で失敗し行は変わらない()
+        {
+            var result = await UpdateAsync("OrderSoft", "1006", e => e.Fields["Note"] = new TextFieldData { Value = "削除済みに書く" });
+
+            Assert.That(result.ExceptionMessage, Is.Not.Empty);
+            Assert.That(_h.WriteRequests.Single().Query["$filter"], Does.StartWith("(OrderID eq 1006) and "));
+            Assert.That(_h.Mock.GetRow("Orders", 1006)!["Note"], Is.Null);
         }
 
         // ---------------------------------------------------------------- 計算フィールド

@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -12,6 +13,12 @@ namespace FileMaker.Mock
         public string Code { get; }
 
         public static MockODataException Syntax(string message) => new("960", message);
+
+        /// <summary>実物 26.0.3 の URL の構文の誤り (400 / -1002 "Error: syntax error in URL at: '...'")。</summary>
+        public static MockODataException UrlSyntax(string at) => new("-1002", $"Error: syntax error in URL at: '{at}'");
+
+        /// <summary>無いフィールド (実物 26.0.3 は 400 / 8309)。</summary>
+        public static MockODataException FieldNotFound(string name) => new("8309", $"The field named '{name}' does not exist in a specified table (9)");
     }
 
     internal enum MockLiteralKind { Null, String, Number, Date, Time, DateTimeOffset }
@@ -29,13 +36,14 @@ namespace FileMaker.Mock
     /// <summary>$apply の集計 1 つ (フィールド with 関数 as 別名)。</summary>
     internal sealed record MockAggregateItem(string Field, string Function, string Alias);
 
-    /// <summary>$apply: [filter(条件)/]groupby((フィールド,...),aggregate(...)) か [filter(条件)/]aggregate(...)。</summary>
-    internal sealed record MockApply(MockFilterNode? Filter, List<string> GroupBy, List<MockAggregateItem> Aggregates);
+    /// <summary>$apply: groupby((フィールド,...),aggregate(...)) か aggregate(...)。条件は $filter に書く (filter(...) の変換は実物 26.0.3 と同じく 400 / -1002)。</summary>
+    internal sealed record MockApply(List<string> GroupBy, List<MockAggregateItem> Aggregates);
 
     /// <summary>
     /// コネクターが送る形だけを読む再帰下降のパーサーと、SQLite の SQL への変換 (値は必ずパラメータ)。
     /// $filter: eq ne gt ge lt le / and or not / 括弧 / contains(field,'text') / null / 文字・数値・日付・時刻・タイムスタンプのリテラル。
-    /// 名前は素の ASCII 識別子か "..." 囲み。
+    /// 名前は素の ASCII 識別子か "..." 囲み。実物 26.0.3 で確かめた制限: 長さ 0 の文字のリテラル ('') は 400 / -1002・
+    /// タイムスタンプは Z で終わるものだけ (時差つき・Z なしは 400 / -1002)・contains の % _ はワイルドカードで \ はエスケープ・比較は大文字小文字などを区別する。
     /// </summary>
     internal static class MockODataQuery
     {
@@ -43,7 +51,7 @@ namespace FileMaker.Mock
 
         sealed record Token(TokenKind Kind, string Text, int Position, MockLiteral? Literal = null);
 
-        static readonly Regex TimestampToken = new(@"\G\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})", RegexOptions.CultureInvariant);
+        static readonly Regex TimestampToken = new(@"\G\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|[+-]\d{2}:\d{2})?", RegexOptions.CultureInvariant);
         static readonly Regex DateToken = new(@"\G\d{4}-\d{2}-\d{2}", RegexOptions.CultureInvariant);
         static readonly Regex TimeToken = new(@"\G\d{2}:\d{2}:\d{2}(\.\d{1,7})?", RegexOptions.CultureInvariant);
         static readonly Regex NumberToken = new(@"\G-?\d+(\.\d+)?", RegexOptions.CultureInvariant);
@@ -131,6 +139,8 @@ namespace FileMaker.Mock
             MockLiteral literal;
             if ((m = TimestampToken.Match(text, i)).Success)
             {
+                //実物 26.0.3 は Z で終わるものだけ受け付ける (時差つき・Z なしは -1002)
+                if (!m.Value.EndsWith('Z')) throw MockODataException.UrlSyntax(m.Value);
                 if (!MockValues.TryParseTimestamp(m.Value, out var normalized)) throw MockODataException.Syntax($"Invalid timestamp literal '{m.Value}'.");
                 literal = new MockLiteral(MockLiteralKind.DateTimeOffset, normalized, 0, m.Value);
             }
@@ -249,6 +259,7 @@ namespace FileMaker.Mock
                     var field = ExpectName();
                     Expect(TokenKind.Comma, "','");
                     var text = Expect(TokenKind.String, "a string literal");
+                    if (text.Text.Length == 0) throw EmptyString(text);
                     Expect(TokenKind.RParen, "')'");
                     return new MockContainsNode(field, text.Text);
                 }
@@ -260,10 +271,14 @@ namespace FileMaker.Mock
                 var value = Next();
                 MockLiteral literal;
                 if (IsWord(value, "null")) literal = new MockLiteral(MockLiteralKind.Null, string.Empty, 0, "null");
+                else if (value.Kind == TokenKind.String && value.Text.Length == 0) throw new MockODataException("-1002", $"Error: parse failure in URL at: ' {op.Text} '''");
                 else if (value.Literal != null) literal = value.Literal;
                 else throw Unexpected(value, "a literal");
                 return new MockCompareNode(name, op.Text, literal);
             }
+
+            //長さ 0 の文字のリテラル ('') は $filter に書けない (実物 26.0.3 は 400 / -1002 "parse failure")
+            static MockODataException EmptyString(Token token) => new("-1002", $"Error: parse failure in URL at: '{token.Literal?.Source ?? "''"}'");
 
             public List<(string Name, bool Descending)> ParseOrderBy()
             {
@@ -299,19 +314,14 @@ namespace FileMaker.Mock
                 return list;
             }
 
-            /// <summary>$apply (コネクターが送る形だけ: filter・groupby・aggregate。関数は sum / min / max / average / countdistinct)。</summary>
+            /// <summary>
+            /// $apply (コネクターが送る形だけ: groupby・aggregate。関数は sum / min / max / average / countdistinct)。
+            /// filter(...) の変換は実物 26.0.3 と同じく 400 / -1002 (条件は $filter に書く)。
+            /// </summary>
             public MockApply ParseApply()
             {
-                MockFilterNode? filter = null;
                 var groupBy = new List<string>();
-                if (IsWord(Peek, "filter") && PeekAt(1).Kind == TokenKind.LParen)
-                {
-                    Next();
-                    Next();
-                    filter = ParseOr();
-                    Expect(TokenKind.RParen, "')'");
-                    Expect(TokenKind.Slash, "'/'");
-                }
+                if (IsWord(Peek, "filter")) throw MockODataException.UrlSyntax("filter");
                 List<MockAggregateItem> items;
                 if (IsWord(Peek, "groupby") && PeekAt(1).Kind == TokenKind.LParen)
                 {
@@ -334,7 +344,7 @@ namespace FileMaker.Mock
                     items = ParseAggregate();
                 }
                 ExpectEnd();
-                return new MockApply(filter, groupBy, items);
+                return new MockApply(groupBy, items);
             }
 
             static readonly HashSet<string> AggregateFunctions = new(StringComparer.Ordinal) { "sum", "min", "max", "average", "countdistinct" };
@@ -350,8 +360,8 @@ namespace FileMaker.Mock
                     var field = ExpectName();
                     if (!IsWord(Next(), "with")) throw MockODataException.Syntax("Expected 'with' in aggregate(...).");
                     var function = Next();
-                    if (function.Kind != TokenKind.Word || !AggregateFunctions.Contains(function.Text))
-                        throw MockODataException.Syntax($"The aggregation method '{function.Text}' is not supported. Supported: sum, min, max, average, countdistinct.");
+                    //count など公式の一覧に無い関数は実物 26.0.3 と同じく -1002
+                    if (function.Kind != TokenKind.Word || !AggregateFunctions.Contains(function.Text)) throw MockODataException.UrlSyntax(function.Text);
                     if (!IsWord(Next(), "as")) throw MockODataException.Syntax("Expected 'as' in aggregate(...).");
                     var alias = Expect(TokenKind.Word, "an alias");
                     items.Add(new MockAggregateItem(field, function.Text, alias.Text));
@@ -379,7 +389,13 @@ namespace FileMaker.Mock
             return node;
         }
 
-        public static MockApply ParseApply(string text) => new Parser(text).ParseApply();
+        public static MockApply ParseApply(string text)
+        {
+            //aggregate($count as N) は実物 26.0.3 と同じく -1002 (トークンに切る前に断る)
+            var at = text.IndexOf("$count", StringComparison.Ordinal);
+            if (0 <= at) throw MockODataException.UrlSyntax(text[at..]);
+            return new Parser(text).ParseApply();
+        }
 
         public static List<string> ParseSelect(string text) => new Parser(text).ParseNames();
 
@@ -397,10 +413,35 @@ namespace FileMaker.Mock
         /// </summary>
         internal static MockField ResolveField(MockTable table, string name)
         {
-            var field = table.FindField(name) ?? throw new MockODataException("102", $"The field '{name}' does not exist in table '{table.Name}'.");
+            var field = table.FindField(name) ?? throw MockODataException.FieldNotFound(name);
             if (field.Type == MockFieldType.Container)
                 throw MockODataException.Syntax($"This mock does not support the container field '{name}' in query options. Read it with {table.Name}(key)/{name}/$value.");
             return field;
+        }
+
+        //and / or の左に連なる同じ演算子をたどって、項を左から順に並べる
+        static List<MockFilterNode> Flatten(MockFilterNode node)
+        {
+            var items = new List<MockFilterNode>();
+            var current = node;
+            while (true)
+            {
+                var (left, right) = current switch
+                {
+                    MockAndNode a when node is MockAndNode => (a.Left, a.Right),
+                    MockOrNode o when node is MockOrNode => (o.Left, o.Right),
+                    _ => ((MockFilterNode?)null, (MockFilterNode?)null),
+                };
+                if (left == null)
+                {
+                    items.Add(current);
+                    break;
+                }
+                items.Add(right!);
+                current = left;
+            }
+            items.Reverse();
+            return items;
         }
 
         /// <summary>$filter の構文木 → WHERE の断片。値は command のパラメータにする。</summary>
@@ -408,10 +449,11 @@ namespace FileMaker.Mock
         {
             switch (node)
             {
-                case MockAndNode and:
-                    return $"({ToSql(and.Left, table, command)} AND {ToSql(and.Right, table, command)})";
-                case MockOrNode or:
-                    return $"({ToSql(or.Left, table, command)} OR {ToSql(or.Right, table, command)})";
+                //同じ演算子の並びは 1 つの括弧に平らにする (値の多い or を入れ子の括弧にすると SQLite が parser stack overflow で断る)
+                case MockAndNode:
+                    return "(" + string.Join(" AND ", Flatten(node).Select(e => ToSql(e, table, command))) + ")";
+                case MockOrNode:
+                    return "(" + string.Join(" OR ", Flatten(node).Select(e => ToSql(e, table, command))) + ")";
                 case MockNotNode not:
                     return $"(NOT {ToSql(not.Operand, table, command)})";
                 case MockContainsNode contains:
@@ -419,8 +461,8 @@ namespace FileMaker.Mock
                         var field = ResolveField(table, contains.Field);
                         if (field.IsSystem || field.Type != MockFieldType.Text)
                             throw MockODataException.Syntax($"contains() is supported only for text fields ('{field.Name}' is {field.EdmType}).");
-                        //大文字・小文字は ASCII だけ区別しない
-                        return $"(instr(lower({Quote(field.Column)}), lower({AddParameter(command, contains.Text)})) > 0)";
+                        //実物 26.0.3: % _ はワイルドカード・\ はエスケープ・大文字小文字などを区別する (ContainsPattern)
+                        return $"({ContainsFunction}({Quote(field.Column)}, {AddParameter(command, contains.Text)}))";
                     }
                 case MockCompareNode compare:
                     {
@@ -450,6 +492,74 @@ namespace FileMaker.Mock
                     }
                 default:
                     throw new InvalidOperationException();
+            }
+        }
+
+        const string ContainsFunction = "fm_contains";
+
+        static readonly ConcurrentDictionary<string, Regex> ContainsPatterns = new(StringComparer.Ordinal);
+
+        /// <summary>SQLite の接続に、このモックの $filter が使う関数を登録する。</summary>
+        internal static void RegisterFunctions(SqliteConnection connection)
+            => connection.CreateFunction<string?, string, bool?>(ContainsFunction, (value, pattern) => value == null ? null : ContainsPattern(pattern).IsMatch(value), true);
+
+        /// <summary>
+        /// contains の探す文字 → 正規表現 (どこかに現れる)。実物 26.0.3: % は任意の文字の並び・_ は任意の 1 文字・\ は次の 1 文字をそのまま
+        /// (\% \_ \\ で文字)。ほかは文字どおり (大文字小文字・全角半角・ひらがなカタカナを区別する)。末尾の \ は文字として扱う (実物は未確認)。
+        /// </summary>
+        internal static Regex ContainsPattern(string text)
+            => ContainsPatterns.GetOrAdd(text, t =>
+            {
+                var sb = new StringBuilder();
+                for (var i = 0; i < t.Length; i++)
+                {
+                    var c = t[i];
+                    if (c == '\\' && i + 1 < t.Length) sb.Append(Regex.Escape(t[++i].ToString()));
+                    else if (c == '%') sb.Append(".*");
+                    else if (c == '_') sb.Append('.');
+                    else sb.Append(Regex.Escape(c.ToString()));
+                }
+                return new Regex(sb.ToString(), RegexOptions.Singleline | RegexOptions.CultureInvariant);
+            });
+
+        /// <summary>
+        /// 受けたままの問い合わせ (URL エンコードされたまま) を見て、$select / $orderby / $filter / $apply の文字の値 ('...') と囲んだ名前 ("...") の外で
+        /// カンマ・コロンが符号化されていれば (%2C / %3A) 400。実物 26.0.3: $select / $orderby の区切りの %2C は 8309 (区切りと読まずに 1 つの名前と読む)、
+        /// 関数の引数の区切りの %2C・日時の値の %3A は -1002。文字の値の中は符号化しても通る。
+        /// </summary>
+        internal static void CheckRawQuery(string pathAndQuery)
+        {
+            var q = pathAndQuery.IndexOf('?');
+            if (q < 0) return;
+            foreach (var part in pathAndQuery[(q + 1)..].Split('&'))
+            {
+                var eq = part.IndexOf('=');
+                if (eq < 0) continue;
+                var name = Uri.UnescapeDataString(part[..eq]);
+                var names = name is "$select" or "$orderby";
+                if (!names && name is not ("$filter" or "$apply")) continue;
+                var raw = part[(eq + 1)..];
+                var inString = false;
+                var inName = false;
+                for (var i = 0; i < raw.Length; i++)
+                {
+                    var start = i;
+                    var c = raw[i];
+                    var encoded = false;
+                    if (c == '%' && i + 2 < raw.Length && Uri.IsHexDigit(raw[i + 1]) && Uri.IsHexDigit(raw[i + 2]))
+                    {
+                        c = (char)Convert.ToByte(raw.Substring(i + 1, 2), 16);
+                        encoded = true;
+                        i += 2;
+                    }
+                    if (c == '\'' && !inName) inString = !inString;
+                    else if (c == '"' && !inString) inName = !inName;
+                    else if (encoded && !inString && !inName && c is ',' or ':')
+                    {
+                        if (names && c == ',') throw MockODataException.FieldNotFound(Uri.UnescapeDataString(raw));
+                        throw MockODataException.UrlSyntax(raw[start..]);
+                    }
+                }
             }
         }
 

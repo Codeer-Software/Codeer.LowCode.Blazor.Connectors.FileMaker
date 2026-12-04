@@ -104,7 +104,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public async Task 無いスクリプトは保存の失敗になる()
         {
             var (_, results) = await RunAsync(ScriptModule("NoSuchScript"));
-            Assert.That(results.Single().ExceptionMessage, Does.Contain("104"));
+            Assert.That(results.Single().ExceptionMessage, Does.Contain("-1029"));
         }
 
         [Test]

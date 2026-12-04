@@ -122,8 +122,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 結合先の日付の列の比較で集めた値が1回の要求に入らなくても同じ意味()
         {
-            //発売日のある商品を 1 回の要求に入る数 (50) より多く作り、明細の条件を要求を分ける経路 (メモリでの評価) で処理させる
-            for (var i = 0; i < 120; i++)
+            //発売日のある商品を 1 回の要求 (URL 8,000 バイト) に入らない数だけ作り、明細の条件を要求を分ける経路 (メモリでの評価) で処理させる
+            for (var i = 0; i < 400; i++)
             {
                 var code = "Q-" + i.ToString("000", System.Globalization.CultureInfo.InvariantCulture);
                 _h.Mock.AddRow("Products", new Dictionary<string, object?> { ["ProductCode"] = code, ["ProductName"] = code, ["UnitPrice"] = 1m, ["発売日"] = i % 5 == 0 ? null : new DateOnly(2026, 1, 1).AddDays(i) });
@@ -137,7 +137,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var dated = _h.Rows("Products").Where(e => ReleaseDate(e) != null).Select(e => e.Text("ProductCode")).ToHashSet();
             var expected = _h.Rows("OrderLines").Where(e => dated.Contains(e.Text("ProductCode")) || e.Number("Quantity") > 10).Select(e => KeyText(e.Value("LineID"))).ToHashSet();
             Assert.That(ids, Is.EquivalentTo(expected));
-            Assert.That(dated.Count, Is.GreaterThan(50));
+            Assert.That(dated.Count, Is.GreaterThan(300));
             //要求を分けた (1 回の要求の $filter に全部の値を書いていない)
             Assert.That(_h.ListRequests("OrderLines").Count, Is.GreaterThan(1));
         }

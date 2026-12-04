@@ -243,6 +243,8 @@ namespace FileMaker.Mock
                     _ => MockLiteralKind.DateTimeOffset,
                 };
                 if (literal.Kind == expected) return expected == MockLiteralKind.Number ? NormalizeNumber(literal.Number) : literal.Text;
+                //タイムスタンプの列と日付だけのリテラル (2026-12-02) は実物 26.0.3 で通る。比べ方は未確認で、モックは 0:00 の日時として比べる
+                if (field.Type == MockFieldType.Timestamp && literal.Kind == MockLiteralKind.Date) return literal.Text + "T00:00:00";
             }
             error = $"The literal {literal.Source} does not match the type of field '{field.Name}' ({field.EdmType}).";
             return null;

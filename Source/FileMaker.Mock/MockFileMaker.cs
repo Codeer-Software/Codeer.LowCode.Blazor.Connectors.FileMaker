@@ -70,6 +70,7 @@ namespace FileMaker.Mock
             _db.Open();
             try
             {
+                MockODataQuery.RegisterFunctions(_db);
                 CreateTables();
                 LoadRows(definition.Rows);
             }
@@ -526,16 +527,20 @@ namespace FileMaker.Mock
             if (delay != null) await Task.Delay(delay.Delay, cancellationToken);
             var before = TakeFault(FaultTiming.Before, request.Method);
             if (before != null) return FaultResponse(before);
+            //URL の長さ (実物 26.0.3 (Linux) は パス + 問い合わせ が 8,176 バイトを超えると 414・本文は HTML。FileMaker に届く前に断られる)
+            if (MaxUrlBytes < Encoding.UTF8.GetByteCount(request.PathAndQuery)) return UriTooLong();
 
             var account = Authenticate(request.Authorization);
             if (account == null)
             {
-                var unauthorized = Error(401, "212", "Invalid user account and/or password; please try again.");
+                var unauthorized = Error(401, "212", "(212): Invalid account/password");
                 unauthorized.Headers["WWW-Authenticate"] = "Basic realm=\"FileMaker\"";
                 return unauthorized;
             }
             try
             {
+                //受けたままの問い合わせで、区切りのカンマ・日時のコロンが符号化されていれば 400 (実物 26.0.3)
+                MockODataQuery.CheckRawQuery(request.PathAndQuery);
                 return Route(request, account);
             }
             catch (MockODataException e)
@@ -547,6 +552,18 @@ namespace FileMaker.Mock
                 return Error(400, e.Code, e.Message);
             }
         }
+
+        /// <summary>受け付ける URL (パス + 問い合わせ) の長さ (バイト)。実物 26.0.3 (Linux) で 8,176 バイトまで 200・8,177 バイトから 414。</summary>
+        public const int MaxUrlBytes = 8176;
+
+        /// <summary>長すぎる URL (実物 26.0.3 の Web サーバーが返す 414。本文は HTML)。</summary>
+        static MockResponse UriTooLong()
+            => new()
+            {
+                Status = 414,
+                Body = "<html>\r\n<head><title>414 Request-URI Too Large</title></head>\r\n<body>\r\n<center><h1>414 Request-URI Too Large</h1></center>\r\n</body>\r\n</html>\r\n",
+                ContentType = "text/html",
+            };
 
         //認証を通ったアカウント。通らなければ null
         MockAccount? Authenticate(string? authorization)
@@ -571,6 +588,28 @@ namespace FileMaker.Mock
             return accounts.FirstOrDefault(e => string.Equals(e.User, user, StringComparison.OrdinalIgnoreCase) && e.Password == password);
         }
 
+        /// <summary>
+        /// 開けないファイル (URL の {db} が無い)。実物 26.0.3 は 501 + 802。$metadata は XML のエラー
+        /// (&lt;m:error&gt;&lt;m:code&gt;802&lt;/m:code&gt;&lt;m:message&gt;...&lt;/m:message&gt;&lt;/m:error&gt;)。
+        /// </summary>
+        static MockResponse FileNotOpened(bool metadata)
+        {
+            const string message = "(802): Unable to open file";
+            if (!metadata) return Error(501, "802", message);
+            var response = new MockResponse
+            {
+                Status = 501,
+                Body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><m:error xmlns:m=\"http://docs.oasis-open.org/odata/ns/metadata\"><m:code>802</m:code><m:message>" +
+                    message + "</m:message></m:error>",
+                ContentType = "application/xml",
+            };
+            response.Headers["OData-Version"] = "4.0";
+            return response;
+        }
+
+        /// <summary>無い表 (実物 26.0.3 は 404 + -1020)。</summary>
+        internal static MockResponse TableNotFound(string table) => Error(404, "-1020", $"Table '{table}' not defined in database");
+
         static MockResponse MethodNotAllowed(MockRequest request) => Error(405, "960", $"The method {request.Method} is not allowed for this resource.");
 
         static MockResponse Unsupported(MockRequest request) => Error(400, "960", $"This mock does not support {request.Method} {request.PathAndQuery}.");
@@ -581,7 +620,7 @@ namespace FileMaker.Mock
             var method = request.Method.ToUpperInvariant();
             if (segments.Count == 0) return method == "GET" ? DatabaseList(request) : MethodNotAllowed(request);
             if (!string.Equals(segments[0], Database, StringComparison.OrdinalIgnoreCase))
-                return Error(404, "802", $"The database '{segments[0]}' is not found.");
+                return FileNotOpened(segments.Count == 2 && segments[1] == "$metadata");
             if (segments.Count == 1) return method == "GET" ? ServiceDocument(request) : MethodNotAllowed(request);
             if (segments[1] == "$metadata")
             {
@@ -610,7 +649,7 @@ namespace FileMaker.Mock
                 resource = resource[..paren];
             }
             var table = FindTable(resource);
-            if (table == null) return Error(404, "106", $"The table '{resource}' is not found.");
+            if (table == null) return TableNotFound(resource);
 
             //{表}/$count (件数だけ。text/plain)
             if (segments.Count == 3 && segments[2] == "$count" && keyText == null)
@@ -627,10 +666,14 @@ namespace FileMaker.Mock
 
             if (keyText == null)
             {
+                var hasFilter = request.Query.Any(e => e.Key == "$filter");
                 return method switch
                 {
                     "GET" => QueryRows(table, request),
                     "POST" => Create(table, request),
+                    //条件つきの書き込み ({表}?$filter=...)
+                    "PATCH" when hasFilter => UpdateWhere(table, request),
+                    "DELETE" when hasFilter => DeleteWhere(table, request),
                     _ => MethodNotAllowed(request),
                 };
             }
@@ -899,7 +942,7 @@ namespace FileMaker.Mock
                 query.Add(new("$skip", (skip + limit).ToString(CultureInfo.InvariantCulture)));
                 if (top != null) query.Add(new("$top", (top.Value - limit).ToString(CultureInfo.InvariantCulture)));
                 nextLink = $"{DatabaseUrl(request)}/{Uri.EscapeDataString(table.Name)}?" +
-                    string.Join("&", query.Select(e => EscapeQueryName(e.Key) + "=" + Uri.EscapeDataString(e.Value)));
+                    string.Join("&", query.Select(e => EscapeQueryName(e.Key) + "=" + EscapeQueryValue(e.Value)));
             }
 
             return Json(200, w =>
@@ -921,13 +964,17 @@ namespace FileMaker.Mock
         }
 
         /// <summary>
-        /// GET {表}?$apply=[filter(...)/]groupby((...),aggregate(...)) / aggregate(...)。コネクターが送る形だけ (ほかの $ オプションと一緒は 400)。
-        /// 応答は {"value":[{軸のフィールド..., 別名: 値}]} (実物の形は未確認。集計値は数値、最小・最大はフィールドの型)。ページに分けない。
+        /// GET {表}?[$filter=...&amp;]$apply=groupby((...),aggregate(...)) / aggregate(...)。コネクターが送る形だけ ($filter のほかの $ オプションと一緒は 400)。
+        /// 実物 26.0.3 と同じく、$filter は集計の前に当て、$apply の filter(...) の変換は 400 / -1002。
+        /// 応答は {"value":[{軸のフィールド..., "別名@type": 型, 別名: 値}]}。集計値は数値 (型の注釈は Edm.Decimal)、最小・最大はフィールドの型 (注釈もフィールドの型)。
+        /// 行が無いとき、軸なしは 1 行 (重なりなしの件数 0・ほかは null)、軸ありは 0 行 (実物 26.0.3 と同じ)。ページに分けない。
         /// </summary>
         MockResponse ApplyRows(MockTable table, MockRequest request)
         {
-            var options = GetOptions(request, "$apply");
+            var options = GetOptions(request, "$apply", "$filter");
             var apply = MockODataQuery.ParseApply(options["$apply"]);
+            MockFilterNode? filter = null;
+            if (options.TryGetValue("$filter", out var filterText)) filter = MockODataQuery.ParseFilter(filterText);
             var groups = apply.GroupBy.Select(e => MockODataQuery.ResolveField(table, e)).Distinct().ToList();
             var items = apply.Aggregates.Select(e => (Field: MockODataQuery.ResolveField(table, e.Field), e.Function, e.Alias)).ToList();
             var names = new HashSet<string>(groups.Select(e => e.Name), StringComparer.Ordinal);
@@ -941,7 +988,7 @@ namespace FileMaker.Mock
             lock (_lock)
             {
                 using var command = _db.CreateCommand();
-                var where = apply.Filter == null ? string.Empty : " where " + MockODataQuery.ToSql(apply.Filter, table, command);
+                var where = filter == null ? string.Empty : " where " + MockODataQuery.ToSql(filter, table, command);
                 var select = groups.Select(e => MockODataQuery.Quote(e.Column)).Concat(items.Select(e =>
                 {
                     var column = MockODataQuery.Quote(e.Field.Column);
@@ -974,6 +1021,7 @@ namespace FileMaker.Mock
                     for (var i = 0; i < items.Count; i++)
                     {
                         var value = row[groups.Count + i];
+                        w.WriteString(items[i].Alias + "@type", items[i].Function is "min" or "max" ? items[i].Field.EdmType : "Edm.Decimal");
                         w.WritePropertyName(items[i].Alias);
                         if (value == null) w.WriteNullValue();
                         else if (items[i].Function is "min" or "max") MockValues.WriteJson(w, items[i].Field, value);
@@ -990,6 +1038,9 @@ namespace FileMaker.Mock
         /// <summary>GET {表}/$count?$filter=... 応答は text/plain の数字。</summary>
         MockResponse CountRows(MockTable table, MockRequest request)
         {
+            //実物 (26.0.3) は Accept に text/plain があると 400 + エラー 406 を返す (応答自体は text/plain なのに)
+            if ((request.Accept ?? string.Empty).Split(',').Any(e => e.Split(';')[0].Trim().Equals("text/plain", StringComparison.OrdinalIgnoreCase)))
+                return Error(400, "406", "Unexpected internal OData Provider error");
             var options = GetOptions(request, "$filter");
             MockFilterNode? filter = null;
             if (options.TryGetValue("$filter", out var filterText)) filter = MockODataQuery.ParseFilter(filterText);
@@ -1007,6 +1058,9 @@ namespace FileMaker.Mock
         }
 
         static string EscapeQueryName(string name) => name.StartsWith('$') ? "$" + Uri.EscapeDataString(name[1..]) : Uri.EscapeDataString(name);
+
+        //nextLink の値。カンマ・コロンは符号化しない (このモックも実物 26.0.3 と同じく、区切りのカンマ・日時のコロンの %2C / %3A を断るため。実物の nextLink の綴りは未確認)
+        static string EscapeQueryValue(string value) => Uri.EscapeDataString(value).Replace("%2C", ",").Replace("%3A", ":");
 
         static object KeyValue(MockField keyField, MockLiteral key)
         {
@@ -1213,7 +1267,7 @@ namespace FileMaker.Mock
                 rowId = FindRowId(table, keyField, value);
                 if (rowId == null)
                 {
-                    if (request.IfMatch != null) return Error(404, "-1023", $"The record {table.Name}({key.Source}) is missing.");
+                    if (request.IfMatch != null) return Error(404, "-1023", "Specified record to be updated not found");
                     //無いキーへの PATCH は、URL のキー (主キー) と本文の値で新しい行を作る
                     if (!keyField.IsSystem && values.All(e => e.Field != keyField)) values.Add((keyField, value));
                     var created = InsertCore(table, values);
@@ -1250,13 +1304,71 @@ namespace FileMaker.Mock
             lock (_lock)
             {
                 var rowId = FindRowId(table, keyField, value);
-                if (rowId == null) return RecordNotFound(table, keyField, key);
+                //実物 26.0.3: 無いキーの DELETE は 404 + -1023
+                if (rowId == null) return Error(404, "-1023", "Specified record to be deleted not found");
                 using var command = _db.CreateCommand();
                 command.CommandText = $"delete from {MockODataQuery.Quote(table.Name)} where {MockField.RowIdColumn} = @rowid";
                 command.Parameters.AddWithValue("@rowid", rowId.Value);
                 command.ExecuteNonQuery();
             }
             return AfterWrite(request, NoContent());
+        }
+
+        /// <summary>$filter に合う行の ROWID (作った順)。</summary>
+        List<long> FindRowIds(MockTable table, MockFilterNode filter)
+        {
+            using var command = _db.CreateCommand();
+            command.CommandText = $"select {MockField.RowIdColumn} from {MockODataQuery.Quote(table.Name)} where {MockODataQuery.ToSql(filter, table, command)} order by {MockField.RowIdColumn}";
+            return ReadRows(command, 1).Select(e => Convert.ToInt64(e[0], CultureInfo.InvariantCulture)).ToList();
+        }
+
+        static MockResponse WithAffectedRows(MockResponse response, int count)
+        {
+            response.Headers["fmodata.affected_rows"] = count.ToString(CultureInfo.InvariantCulture);
+            return response;
+        }
+
+        /// <summary>
+        /// PATCH {表}?$filter=...。合う行を全部更新する。実物 26.0.3 と同じく 200 + ヘッダー fmodata.affected_rows (0 件でも 200・行は作らない)。
+        /// ETag は返さず、If-Match は見ない (実物は版を書いても無視する)。本文は返さない (実物の本文は {"@context": ..., "value": []} で、コネクターは読まない)。
+        /// 途中の行で失敗したときに前の行が戻るか (原子性) は実物で確かめていない (モックは戻さない)。
+        /// </summary>
+        MockResponse UpdateWhere(MockTable table, MockRequest request)
+        {
+            var options = GetOptions(request, "$filter");
+            var filter = MockODataQuery.ParseFilter(options["$filter"]);
+            var values = ReadBody(table, request.Body);
+            int count;
+            lock (_lock)
+            {
+                var rowIds = FindRowIds(table, filter);
+                foreach (var rowId in rowIds) UpdateCore(table, rowId, values);
+                count = rowIds.Count;
+            }
+            var response = new MockResponse { Status = 200 };
+            response.Headers["OData-Version"] = "4.0";
+            return AfterWrite(request, WithAffectedRows(response, count));
+        }
+
+        /// <summary>DELETE {表}?$filter=...。合う行を全部消す。実物 26.0.3 と同じく 204 + ヘッダー fmodata.affected_rows (0 件でも 204)。If-Match は見ない。</summary>
+        MockResponse DeleteWhere(MockTable table, MockRequest request)
+        {
+            var options = GetOptions(request, "$filter");
+            var filter = MockODataQuery.ParseFilter(options["$filter"]);
+            int count;
+            lock (_lock)
+            {
+                var rowIds = FindRowIds(table, filter);
+                foreach (var rowId in rowIds)
+                {
+                    using var command = _db.CreateCommand();
+                    command.CommandText = $"delete from {MockODataQuery.Quote(table.Name)} where {MockField.RowIdColumn} = @rowid";
+                    command.Parameters.AddWithValue("@rowid", rowId);
+                    command.ExecuteNonQuery();
+                }
+                count = rowIds.Count;
+            }
+            return AfterWrite(request, WithAffectedRows(NoContent(), count));
         }
     }
 }

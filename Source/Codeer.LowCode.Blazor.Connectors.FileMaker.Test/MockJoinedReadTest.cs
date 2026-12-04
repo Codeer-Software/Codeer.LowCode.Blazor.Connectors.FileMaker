@@ -4,6 +4,7 @@ using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
 using Codeer.LowCode.Blazor.Repository.Design;
 using Codeer.LowCode.Blazor.Repository.Match;
+using FileMaker.Mock;
 using static Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness.MockTestUtil;
 
 namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
@@ -265,16 +266,18 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 集めた値が50を超えると要求を分けて全部読む()
+        public async Task 集めた値がURLに収まらないと要求を分けて全部読む()
         {
-            AddMany(120);
+            //顧客のキー 1 つが URL で 43 バイト。300 社 (13,000 バイトほど) は 1 回の要求に入らない
+            AddMany(300);
 
             var ids = await IdsAsync("Order", Match("Customer.CompanyName.Value", MatchComparison.Like, Text("大量")));
 
             var expected = ByIdDesc(Orders.Where(e => CompanyOf(e)?.Contains("大量") == true), "OrderID");
-            Assert.That(expected, Has.Count.EqualTo(120));
+            Assert.That(expected, Has.Count.EqualTo(300));
             Assert.That(ids, Is.EqualTo(expected));
-            Assert.That(_h.ListRequests("Orders"), Has.Count.GreaterThanOrEqualTo(3));
+            Assert.That(_h.ListRequests("Orders"), Has.Count.GreaterThanOrEqualTo(2));
+            Assert.That(_h.Mock.Requests.Select(e => System.Text.Encoding.UTF8.GetByteCount(e.PathAndQuery)), Has.All.LessThanOrEqualTo(MockFileMaker.MaxUrlBytes));
         }
 
         [TestCase(0)]
@@ -282,7 +285,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [TestCase(11)]
         public async Task 要求を分けたときの件数とページ(int page)
         {
-            AddMany(120);
+            AddMany(300);
             var condition = MultiMatchCondition.And(
                 Match("Customer.CompanyName.Value", MatchComparison.Like, Text("大量")),
                 Match("Amount.Value", MatchComparison.GreaterThanOrEqual, new DecimalValue { Value = 7 }));
@@ -298,7 +301,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 要求を分けるときもnotとorの意味を保つ()
         {
-            AddMany(80);
+            AddMany(300);
             AddOrder("C-999", 5);
             //not (会社名に「大量」) or Note が「偶数」: 顧客の無い受注は not の側では返らない
             var condition = MultiMatchCondition.Or(
@@ -314,8 +317,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         [Test]
         public async Task 値の多い条件が2つあっても全部読む()
         {
-            AddMany(120);
-            //会社名に「大量」(120 社) かつ「大量 0」(100 社): どちらも 1 回の要求に入らない
+            AddMany(300);
+            //会社名に「大量」(300 社) かつ「大量 0」(100 社): 合わせると 1 回の要求に入らない
             var condition = MultiMatchCondition.And(
                 Match("Customer.CompanyName.Value", MatchComparison.Like, Text("大量")),
                 Match("Customer.CompanyName.Value", MatchComparison.Like, Text("大量 0")));

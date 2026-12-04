@@ -151,8 +151,21 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(_h.Mock.GetRow("Products", "P-100")!.Text("ProductName"), Is.EqualTo("新しい名前"));
         }
 
+        [TestCase(null)]
+        [TestCase(" ")]
+        public async Task 種類を判別できない添付はバイナリとして送る(string? contentType)
+        {
+            var value = new JsonObject { ["Name"] = "probe.txt", ["Base64"] = Base64("添付") };
+            if (contentType != null) value["ContentType"] = contentType;
+            await UpdateAsync(value.ToJsonString());
+            var body = JsonNode.Parse(_h.WriteRequests.Single().Body!)!.AsObject();
+            Assert.That(body[Column + "@com.filemaker.odata.ContentType"]!.GetValue<string>(), Is.EqualTo("application/octet-stream"));
+            var stored = Stored("P-100")!;
+            Assert.That((stored.Name, Text(stored.Content)), Is.EqualTo(("probe.txt", "添付")));
+        }
+
         [Test]
-        public async Task 種類が無ければ種類の注釈を付けずFileMakerが中身から決める()
+        public async Task 種類が未指定のPNGはFileMakerが中身から決める()
         {
             await UpdateAsync(new JsonObject { ["Name"] = "photo.png", ["Base64"] = Convert.ToBase64String(Png) }.ToJsonString(), "P-110");
             var body = JsonNode.Parse(_h.WriteRequests.Single().Body!)!.AsObject();
@@ -519,6 +532,19 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(await connection.ReadContainerAsync("Customer", "'C1'", "Photo"), Is.Null);
             _fake.Override(e => e.Path.EndsWith("/$value"), _ => FakeFileMaker.Error(HttpStatusCode.NotFound, "-1023", "missing"));
             Assert.That(await connection.ReadContainerAsync("Customer", "'C1'", "Photo"), Is.Null);
+        }
+
+        [Test]
+        public void ファイルを開けない802はファイルなしにせず例外()
+        {
+            //802 は種類が NotFound でも「そのファイル (オブジェクト) が無い」ではない
+            var connection = TestConnections.Create(_fake);
+            _fake.Override(e => e.Path.EndsWith("/$value"), _ => FakeFileMaker.Error(HttpStatusCode.NotImplemented, "802", "(802): Unable to open file"));
+            var e = Assert.ThrowsAsync<FileMakerException>(() => connection.ReadContainerAsync("Customer", "'C1'", "Photo"))!;
+            Assert.That((e.Kind, e.ErrorCode), Is.EqualTo((FileMakerErrorKind.NotFound, "802")));
+            //404 は今までどおりファイルなし
+            _fake.Override(e => e.Path.EndsWith("/$value"), _ => FakeFileMaker.Error(HttpStatusCode.NotFound, "-1023", "missing"));
+            Assert.That(connection.ReadContainerAsync("Customer", "'C1'", "Photo").Result, Is.Null);
         }
 
         [Test]

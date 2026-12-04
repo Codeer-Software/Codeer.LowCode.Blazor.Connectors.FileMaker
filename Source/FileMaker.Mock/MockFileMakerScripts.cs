@@ -12,14 +12,14 @@ namespace FileMaker.Mock
 
         /// <summary>
         /// スクリプトを実行する。本文は空 (引数なし) か {"scriptParameterValue": 値}。値は文字・数値・オブジェクト (文字にして渡す)。
-        /// 応答は 200 の {"scriptResult":{"code":n,"resultParameter":"..."}}。スクリプトのエラーも 200 で code が 0 以外。無いスクリプトは 404 (error 104)。
+        /// 応答は 200 の {"scriptResult":{"code":n,"resultParameter":"..."}}。スクリプトのエラーも 200 で code が 0 以外。無いスクリプトは 404 (error -1029。実物 26.0.3 と同じ)。
         /// </summary>
         MockResponse RunScript(string name, MockRequest request, MockAccount account)
         {
             GetOptions(request);
             MockScript? script;
             lock (_lock) script = Scripts.FirstOrDefault(e => e.Name == name);
-            if (script == null) return Error(404, "104", $"Script '{name}' is missing.");
+            if (script == null) return Error(404, "-1029", $"Script '{name}' not found");
 
             string? parameter = null;
             if (!string.IsNullOrEmpty(request.Body))
@@ -85,7 +85,7 @@ namespace FileMaker.Mock
         MockResponse ReadValueListTable(string resource, MockRequest request)
         {
             GetOptions(request);
-            if (!PublishValueLists) return Error(404, "106", $"The table '{resource}' is not found.");
+            if (!PublishValueLists) return TableNotFound(resource);
             List<MockValueList> lists;
             lock (_lock) lists = ValueLists.ToList();
             if (resource == ValueListsTable)
@@ -109,7 +109,7 @@ namespace FileMaker.Mock
                 });
             }
             var list = lists.FirstOrDefault(e => e.Name == resource[ValueListTablePrefix.Length..]);
-            if (list == null) return Error(404, "106", $"The table '{resource}' is not found.");
+            if (list == null) return TableNotFound(resource);
             return Json(200, w =>
             {
                 w.WriteStartObject();

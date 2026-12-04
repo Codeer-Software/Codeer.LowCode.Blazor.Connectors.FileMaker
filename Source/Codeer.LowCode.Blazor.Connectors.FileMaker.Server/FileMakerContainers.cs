@@ -140,14 +140,18 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             if (string.IsNullOrWhiteSpace(name)) throw Invalid(table, column, "the file to write has no Name");
             if (base64 == null) throw Invalid(table, column, $"the Base64 of '{name}' is not text");
             if (base64.Length == 0) throw Invalid(table, column, $"the file '{name}' is empty");
-            if (!IsBase64(base64)) throw Invalid(table, column, $"the Base64 of '{name}' cannot be read");
+            var buffer = new byte[base64.Length / 4 * 3];
+            if (base64.Length % 4 != 0 || !Convert.TryFromBase64String(base64, buffer, out var length))
+                throw Invalid(table, column, $"the Base64 of '{name}' cannot be read");
             var contentType = GetString(item, "ContentType");
-            return new(ChangeKind.Replace, name, string.IsNullOrWhiteSpace(contentType) ? null : contentType.Trim(), base64);
+            if (string.IsNullOrWhiteSpace(contentType))
+                contentType = HasRecognizedSignature(buffer.AsSpan(0, length)) ? null : "application/octet-stream";
+            return new(ChangeKind.Replace, name, contentType?.Trim(), base64);
         }
 
         /// <summary>
         /// 変更を要求の本文に書く。差し替え = "列": Base64・"列@com.filemaker.odata.Filename": 名前・(種類があれば) "列@com.filemaker.odata.ContentType": 種類。
-        /// 消す = "列": null。種類が無ければ注釈を書かない (FileMaker が中身の先頭から推し量る)。
+        /// 消す = "列": null。種類が未指定の画像・PDFはFileMakerが判定し、その他はバイナリとして送る。
         /// </summary>
         internal static void Write(Utf8JsonWriter writer, string column, Change change)
         {
@@ -164,11 +168,15 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             }
         }
 
-        static bool IsBase64(string text)
+        //種類の注釈が無く中身も見分けられないデータを、実物 26.0.3 は Base64 の文字のまま保存する (20 バイトが 28 文字で返る)。FileMaker が見分ける画像・PDF だけ注釈なしで送る
+        static bool HasRecognizedSignature(ReadOnlySpan<byte> data)
         {
-            if (text.Length % 4 != 0) return false;
-            var buffer = new byte[text.Length / 4 * 3];
-            return Convert.TryFromBase64String(text, buffer, out _);
+            return data.StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+                || data.StartsWith((ReadOnlySpan<byte>)[0xff, 0xd8, 0xff])
+                || data.StartsWith("GIF87a"u8) || data.StartsWith("GIF89a"u8)
+                || data.StartsWith((ReadOnlySpan<byte>)[0x49, 0x49, 0x2a, 0x00])
+                || data.StartsWith((ReadOnlySpan<byte>)[0x4d, 0x4d, 0x00, 0x2a])
+                || data.StartsWith("%PDF-"u8);
         }
 
         static string? GetString(JsonObject item, string name)

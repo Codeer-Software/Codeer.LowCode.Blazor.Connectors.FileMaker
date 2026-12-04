@@ -59,7 +59,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //ページは 0 始まり。2 ページ目 = $skip 100
             var result = await _h.IO.GetListAsync(condition, 2);
 
-            const string filter = "(contains(Name,'ab%c')) and (IsActive eq 0) and (CreditLimit ge 10) and (StartDate lt 2026-01-02)";
+            //contains の % は実物ではワイルドカードなので \ で文字にする
+            const string filter = "(contains(Name,'ab\\%c')) and (IsActive eq 0) and (CreditLimit ge 10) and (StartDate lt 2026-01-02)";
             var reads = _h.Fake.ReadRequests;
             Assert.That(reads.Select(e => e.Table), Is.EqualTo(new[] { "Customer", "Customer", "Region" }));
 
@@ -75,6 +76,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(reads[1].Query("$orderby"), Is.EqualTo("Name desc,CustomerID"));
             Assert.That(reads[1].Query("$top"), Is.EqualTo("50"));
             Assert.That(reads[1].Query("$skip"), Is.EqualTo("100"));
+            //カンマは符号化しない (実物は区切りの %2C を断る)
+            Assert.That(reads.Select(e => e.Url), Has.None.Contains("%2C"));
+            Assert.That(reads[1].Url, Does.Contain("$select=CustomerID,Name,"));
             Assert.That(reads[1].Url, Does.StartWith(FakeFileMaker.DatabaseUrl + "/Customer?"));
 
             //結合先 (LinkField の表示名) は値を集めて読む
@@ -176,8 +180,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(await FilterOf(Value("Region.Value", MatchComparison.In, new List<string> { "R1", "R2" })),
                 Is.EqualTo("(RegionCode eq 'R1') or (RegionCode eq 'R2')"));
             Assert.That(await FilterOf(Value("Region.Value", MatchComparison.NotIn, new List<string> { "R1", "R2" })),
-                Is.EqualTo("(RegionCode ne null) and (not ((RegionCode eq 'R1') or (RegionCode eq 'R2')))"));
-            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Like, "O'Ne_il")), Is.EqualTo("contains(Name,'O''Ne_il')"));
+                Is.EqualTo("(RegionCode ne null) and ((RegionCode eq null) or not ((RegionCode eq 'R1') or (RegionCode eq 'R2')))"));
+            //contains の _ は実物ではワイルドカードなので \ で文字にする
+            Assert.That(await FilterOf(Value("Name.Value", MatchComparison.Like, "O'Ne_il")), Is.EqualTo("contains(Name,'O''Ne\\_il')"));
 
             var or = new MultiMatchCondition { IsOrMatch = true };
             or.Children.Add(Value("Name.Value", MatchComparison.Equal, "A"));
@@ -207,16 +212,19 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 結合先の値は50個ずつ読み同じ値は最初の行()
+        public async Task 結合先の値はURLに収まる分ずつ読み同じ値は最初の行()
         {
-            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 120).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x", $"R{i}")).Append(FileMakerHarness.CustomerRow("CN", "no region")).ToList();
-            _h.Fake.Rows["Region"] = Enumerable.Range(0, 120).Select(i => new JsonObject { ["RegionCode"] = $"R{i}", ["RegionName"] = $"name{i}" })
-                .Append(new JsonObject { ["RegionCode"] = "R0", ["RegionName"] = "duplicate" }).ToList();
+            //値 1 つが URL で 140 バイトほど。120 個は 1 回に入らない
+            static string Code(int i) => "R" + i + new string('r', 100);
+            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 120).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x", Code(i))).Append(FileMakerHarness.CustomerRow("CN", "no region")).ToList();
+            _h.Fake.Rows["Region"] = Enumerable.Range(0, 120).Select(i => new JsonObject { ["RegionCode"] = Code(i), ["RegionName"] = $"name{i}" })
+                .Append(new JsonObject { ["RegionCode"] = Code(0), ["RegionName"] = "duplicate" }).ToList();
 
             var result = await _h.IO.GetListAsync(new SearchCondition("Customer"), 0);
 
             var regionReads = _h.Fake.ReadRequests.Where(e => e.Table == "Region").ToList();
-            Assert.That(regionReads, Has.Count.EqualTo(3));
+            Assert.That(regionReads, Has.Count.InRange(3, 4));
+            Assert.That(regionReads.Select(e => new Uri(e.Url).PathAndQuery.Length), Is.All.LessThanOrEqualTo(8176));
             //本体の既定の並び (Id の降順) は FileMaker が返した順のまま
             var byId = result.Items.ToDictionary(e => ((IdFieldData)e.Fields["Id"]).Value!, e => e);
             Assert.That(((LinkFieldData)byId["C0"].Fields["Region"]).DisplayText, Is.EqualTo("name0"));
@@ -281,19 +289,24 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 集めた値が50を超えると要求を分けキーで重ねを除く()
+        public async Task 集めた値がURLに収まらないと要求を分けキーで重ねを除く()
         {
-            //モックの代わりの Fake は条件で絞らない (どの要求にも全部の行を返す)。分けた要求の結果をキーで重ねずにまとめることを見る
-            _h.Fake.Rows["Region"] = Enumerable.Range(0, 120).Select(i => new JsonObject { ["RegionCode"] = $"R{i}", ["RegionName"] = "x" }).ToList();
-            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 120).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x", $"R{i}")).ToList();
+            //モックの代わりの Fake は条件で絞らない (どの要求にも全部の行を返す)。分けた要求の結果をキーで重ねずにまとめることを見る。
+            //値 1 つが URL で 140 バイトほどなので、120 個 (17,000 バイトほど) は 1 回に入らない
+            static string Code(int i) => "R" + i.ToString("000") + new string('r', 100);
+            _h.Fake.Rows["Region"] = Enumerable.Range(0, 120).Select(i => new JsonObject { ["RegionCode"] = Code(i), ["RegionName"] = "x" }).ToList();
+            _h.Fake.Rows["Customer"] = Enumerable.Range(0, 120).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x", Code(i))).ToList();
             AddRegionName();
 
             var result = await _h.IO.GetListAsync(new SearchCondition("Customer") { Condition = Value("Region.Name.Value", MatchComparison.Like, "x") }, 0);
 
             var customerReads = _h.Fake.ReadRequests.Where(e => e.Table == "Customer" && e.Query("$filter") != null).ToList();
-            Assert.That(customerReads, Has.Count.EqualTo(3));
-            Assert.That(customerReads.Select(e => e.Query("$filter")!.Split(" or ").Length), Is.All.LessThanOrEqualTo(OData.JoinBatchSize));
-            Assert.That(customerReads.Sum(e => e.Query("$filter")!.Split(" or ").Length), Is.EqualTo(120));
+            Assert.That(customerReads, Has.Count.InRange(3, 4));
+            //どの要求も URL (パス + 問い合わせ) が実物の上限 8,176 バイト以内
+            Assert.That(customerReads.Select(e => new Uri(e.Url).PathAndQuery.Length), Is.All.LessThanOrEqualTo(8176));
+            //値は全部どれか 1 つの要求に入っている
+            var written = customerReads.SelectMany(e => e.Query("$filter")!.Split(" or ")).Select(e => e.Trim('(', ')')).ToList();
+            Assert.That(written, Is.EquivalentTo(Enumerable.Range(0, 120).Select(i => $"RegionCode eq '{Code(i)}'")));
             //分けて読むときは並び・ページを FileMaker に頼まない
             Assert.That(customerReads.Select(e => e.Query("$orderby") ?? e.Query("$top")), Is.All.Null);
             Assert.That(result.Items.Select(e => ((IdFieldData)e.Fields["Id"]).Value), Is.Unique);
@@ -395,7 +408,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 論理削除は先に件数を確かめてからPATCH()
+        public async Task 論理削除は条件つきのPATCH1回で書く()
         {
             _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
 
@@ -405,18 +418,19 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             });
 
             Assert.That(results.Single().ExceptionMessage, Is.Empty);
-            var data = _h.Fake.DataRequests;
-            Assert.That(data.Select(e => e.Method), Is.EqualTo(new[] { HttpMethod.Get, HttpMethod.Patch }));
-            Assert.That(data[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (((Deleted ne null) and (Deleted ne 1)) or (Deleted eq null))"));
-            Assert.That(data[0].IsCount, Is.True);
-            Assert.That(data[1].Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer('C5')"));
-            Assert.That(data[1].Body, Is.EqualTo("""{"Deleted":1}"""));
+            //先に件数を数えない。キーと「削除済みでない」の条件を $filter に書いた PATCH {表} だけ
+            var patch = _h.Fake.DataRequests.Single();
+            Assert.That(patch.Method, Is.EqualTo(HttpMethod.Patch));
+            Assert.That(patch.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer"));
+            Assert.That(patch.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (((Deleted ne null) and (Deleted ne 1)) or (Deleted eq null))"));
+            Assert.That(patch.Header("If-Match"), Is.Null);
+            Assert.That(patch.Body, Is.EqualTo("""{"Deleted":1}"""));
         }
 
         [Test]
-        public async Task 論理削除済みの行の論理削除は送らずに失敗()
+        public async Task 論理削除済みの行の論理削除は0件で失敗()
         {
-            _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
+            _h.Fake.AffectedRows = 0;
 
             var results = await _h.IO.SubmitWithTransactionAsync(new()
             {
@@ -424,7 +438,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             });
 
             Assert.That(results.Single().ExceptionMessage, Is.Not.Empty);
-            Assert.That(_h.Fake.WriteRequests, Is.Empty);
+            //最初に送るのは条件つきの PATCH 1 回だけ (0 件 = 削除済みの行は書かれていない)
+            Assert.That(_h.Fake.DataRequests[0].Method, Is.EqualTo(HttpMethod.Patch));
+            Assert.That(_h.Fake.WriteRequests.Single().IsFilteredWrite, Is.True);
         }
 
         // ---------------------------------------------------------------- 追加
@@ -667,33 +683,42 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 楽観ロックつきの更新は先に件数を確かめ0件ならPATCHしない()
+        public async Task 楽観ロックつきの更新は版が古ければ0件で失敗する()
         {
             _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
-            //版の条件つきは 0 件、キーだけなら 1 件 (= 別の更新が入った)
-            _h.Fake.Override(e => e.IsCount && e.Query("$filter")!.Contains("LastModified"), _ => FakeFileMaker.Count(0));
+            //版の条件つきの PATCH は 0 件、キーだけの件数は 1 件 (= 別の更新が入った)
+            _h.Fake.AffectedRows = 0;
 
             var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerLocked", Id = "C5", Update = new() { LockedUpdate() } } });
 
             Assert.That(results.Single().ExceptionMessage, Is.Not.Empty);
-            Assert.That(_h.Fake.WriteRequests, Is.Empty);
-            var reads = _h.Fake.ReadRequests;
-            Assert.That(reads[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq 2026-03-04T05:06:07Z)"));
+            var data = _h.Fake.DataRequests;
+            //最初に送るのは条件つきの PATCH (先に件数を数えない)
+            Assert.That(data[0].Method, Is.EqualTo(HttpMethod.Patch));
+            Assert.That(data[0].Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer"));
+            Assert.That(data[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq 2026-03-04T05:06:07Z)"));
+            Assert.That(data[0].Header("If-Match"), Is.Null);
+            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
             //本体が失敗の理由を確かめる件数 (キーだけ)
-            Assert.That(reads[1].Query("$filter"), Is.EqualTo("CustomerID eq 'C5'"));
+            Assert.That(_h.Fake.ReadRequests.Single().Query("$filter"), Is.EqualTo("CustomerID eq 'C5'"));
         }
 
         [Test]
-        public async Task 楽観ロックつきの更新は件数が1ならPATCHする()
+        public async Task 楽観ロックつきの更新は条件つきのPATCH1回で書く()
         {
             _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
 
             var results = await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerLocked", Id = "C5", Update = new() { LockedUpdate() } } });
 
             Assert.That(results.Single().ExceptionMessage, Is.Empty);
-            var data = _h.Fake.DataRequests;
-            Assert.That(data.Select(e => e.Method), Is.EqualTo(new[] { HttpMethod.Get, HttpMethod.Patch }));
-            Assert.That(data[1].Body, Is.EqualTo("""{"Name":"X"}"""));
+            //$count を送らず、キーと版を $filter に書いた PATCH {表} だけ。If-Match は付けない (実物は条件つきの PATCH の If-Match を見ない)
+            var patch = _h.Fake.DataRequests.Single();
+            Assert.That(patch.Method, Is.EqualTo(HttpMethod.Patch));
+            Assert.That(patch.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer"));
+            Assert.That(patch.QueryKeys(), Is.EqualTo(new[] { "$filter" }));
+            Assert.That(patch.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq 2026-03-04T05:06:07Z)"));
+            Assert.That(patch.Header("If-Match"), Is.Null);
+            Assert.That(patch.Body, Is.EqualTo("""{"Name":"X"}"""));
         }
 
         // ---------------------------------------------------------------- 振り分け
@@ -860,7 +885,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             await _h.IO.SubmitWithTransactionAsync(new() { new ModuleSubmitData { ModuleName = "CustomerLocked", Id = "C1", Update = new() { data } } });
 
-            var check = _h.Fake.ReadRequests.First(e => e.IsCount);
+            var check = _h.Fake.WriteRequests.Single();
+            Assert.That(check.IsFilteredWrite, Is.True);
             Assert.That(check.Query("$filter"), Does.Contain("LastModified eq 2026-03-04T05:06:07.25Z"));
         }
 
@@ -905,7 +931,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             => new() { TableName = table, KeyColumnNames = new() { idColumn }, Values = values.Select(e => new ConnectorColumnValue { ColumnName = e.Column, Value = e.Value }).ToList() };
 
         [Test]
-        public async Task 件数はcountのパスで読み楽観ロック前の確認も同じ()
+        public async Task 件数はcountのパスで読む()
         {
             _h.Fake.Rows["Customer"] = Enumerable.Range(0, 3).Select(i => FileMakerHarness.CustomerRow($"C{i}", "x")).ToList();
             var query = Select("Customer", Equal("Name", "x"), "CustomerID");
@@ -916,7 +942,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             var count = _h.Fake.ReadRequests.Single(e => e.IsCount);
             Assert.That(count.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer/$count"));
             Assert.That(count.Query("$filter"), Is.EqualTo("Name eq 'x'"));
-            Assert.That(count.Header("Accept"), Does.Contain("text/plain"));
+            Assert.That(count.Header("Accept"), Does.Not.Contain("text/plain"));
         }
 
         [Test]
@@ -1092,7 +1118,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 版が空の値の楽観ロックは列が空であることを確かめる()
+        public async Task 版が空の値の楽観ロックは列が空であることを条件に書く()
         {
             _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
             var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
@@ -1100,24 +1126,112 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
             Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.True);
 
-            var data = _h.Fake.DataRequests;
-            Assert.That(data.Select(e => e.Method), Is.EqualTo(new[] { HttpMethod.Get, HttpMethod.Patch }));
-            Assert.That(data[0].IsCount, Is.True);
-            Assert.That(data[0].Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq null)"));
+            var patch = _h.Fake.DataRequests.Single();
+            Assert.That(patch.IsFilteredWrite, Is.True);
+            Assert.That(patch.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (LastModified eq null)"));
         }
 
         [Test]
-        public async Task 条件つきの更新は条件に合う行が無ければ書かずにfalse()
+        public async Task 条件つきの更新は条件に合う行が無ければ0件でfalse()
         {
-            _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
+            _h.Fake.AffectedRows = 0;
             var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
             update.ExpectedVersion = ColumnValue("ROWMODID", 3m);
             update.Where = new ConnectorIsNullCondition { Column = new() { Name = "Deleted" } };
 
             Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.False);
 
+            //件数を読まずに条件つきの PATCH 1 回
+            var patch = _h.Fake.DataRequests.Single();
+            Assert.That(patch.Method, Is.EqualTo(HttpMethod.Patch));
+            Assert.That(patch.Path, Is.EqualTo(FakeFileMaker.DatabasePath + "/Customer"));
+            Assert.That(patch.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (ROWMODID eq 3) and (Deleted eq null)"));
+            Assert.That(patch.Header("If-Match"), Is.Null);
+            Assert.That(patch.Body, Is.EqualTo("""{"Name":"X"}"""));
+        }
+
+        [Test]
+        public async Task 条件つきの更新は変わった行の数をヘッダーで読む()
+        {
+            var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
+            update.Where = new ConnectorIsNullCondition { Column = new() { Name = "Deleted" } };
+
+            _h.Fake.AffectedRows = 1;
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.True);
+            _h.Fake.AffectedRows = 0;
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.False);
+            Assert.That(_h.Fake.DataRequests.Select(e => e.IsFilteredWrite), Is.EqualTo(new[] { true, true }));
+        }
+
+        [Test]
+        public void 条件つきの更新の応答に件数のヘッダーが無ければ結果不明()
+        {
+            _h.Fake.Override(e => e.IsFilteredWrite, _ => FakeFileMaker.Status(HttpStatusCode.OK));
+            var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
+            update.ExpectedVersion = ColumnValue("ROWMODID", 3m);
+
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Connector.UpdateAsync(update))!;
+
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.Message, Does.Contain("fmodata.affected_rows"));
+            //書き込みは送り直さない
+            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
+        }
+
+        [TestCase("abc")]
+        [TestCase("-1")]
+        [TestCase("1.5")]
+        [TestCase(" ")]
+        public void 条件つきの更新の件数のヘッダーが数字でなければ結果不明(string header)
+        {
+            _h.Fake.Override(e => e.IsFilteredWrite, _ =>
+            {
+                var response = FakeFileMaker.Status(HttpStatusCode.OK);
+                response.Headers.TryAddWithoutValidation("fmodata.affected_rows", header);
+                return response;
+            });
+            var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
+            update.Where = new ConnectorIsNullCondition { Column = new() { Name = "Deleted" } };
+
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _h.Connector.UpdateAsync(update))!;
+
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(_h.Fake.WriteRequests, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public async Task 条件が必ず偽の更新は要求を送らずにfalse()
+        {
+            var update = Update("Customer", "CustomerID", "C5", ("Name", "X"));
+            update.Where = new ConnectorNoRowsCondition();
+
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.False);
+
+            //列の種類で書けない値 (日付の列に時刻のある日時) だけの In (全部外れて偽) も同じ
+            var noValues = Update("Customer", "CustomerID", "C5", ("Name", "X"));
+            noValues.Where = new ConnectorInCondition { Column = new() { Name = "StartDate" }, Values = new() { new DateTime(2026, 1, 1, 9, 0, 0) } };
+            Assert.That((await _h.Connector.UpdateAsync(noValues)).IsUpdated, Is.False);
+
+            Assert.That(_h.Fake.DataRequests, Is.Empty);
+        }
+
+        [Test]
+        public async Task 送る列の無い条件つきの更新は書かずに条件に合う行があるかを数える()
+        {
+            //実物は本文 {} の条件つきの PATCH を 400 にするので送らない
+            _h.Fake.Rows["Customer"] = new() { FileMakerHarness.CustomerRow("C5", "x") };
+            var update = Update("Customer", "CustomerID", "C5");
+            update.ExpectedVersion = ColumnValue("ROWMODID", 3m);
+            update.Where = new ConnectorIsNullCondition { Column = new() { Name = "Deleted" } };
+
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.True);
+            var count = _h.Fake.DataRequests.Single();
+            Assert.That(count.IsCount, Is.True);
+            Assert.That(count.Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (ROWMODID eq 3) and (Deleted eq null)"));
+
+            _h.Fake.Override(e => e.IsCount, _ => FakeFileMaker.Count(0));
+            Assert.That((await _h.Connector.UpdateAsync(update)).IsUpdated, Is.False);
             Assert.That(_h.Fake.WriteRequests, Is.Empty);
-            Assert.That(_h.Fake.ReadRequests.Single(e => e.IsCount).Query("$filter"), Is.EqualTo("(CustomerID eq 'C5') and (ROWMODID eq 3) and (Deleted eq null)"));
         }
 
         [Test]

@@ -18,6 +18,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
         /// <summary>件数の要求 ({表}/$count)。</summary>
         public bool IsCount => Path.EndsWith("/$count");
         public bool IsWrite => Method != HttpMethod.Get;
+        /// <summary>条件つきの書き込み ({表}?$filter=... への PATCH / DELETE。キーの括弧なし)。</summary>
+        public bool IsFilteredWrite => IsWrite && !Resource.Contains('(') && Query("$filter") != null;
 
         /// <summary>{db}/ の後ろ (表名、表名(キー))。</summary>
         public string Resource => Path.StartsWith(FakeFileMaker.DatabasePath + "/") ? Path[(FakeFileMaker.DatabasePath.Length + 1)..] : Path;
@@ -79,6 +81,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
         /// <summary>表 → 行 (GET で返す。$top / $skip で切り出す)。</summary>
         public Dictionary<string, List<JsonObject>> Rows { get; } = new();
 
+        /// <summary>条件つきの PATCH が返す変わった行の数 (fmodata.affected_rows。既定 1)。</summary>
+        public int AffectedRows { get; set; } = 1;
+
         /// <summary>1 ページの行数 (超えたら @odata.nextLink を付ける)。</summary>
         public int PageSize { get; set; } = 10000;
 
@@ -108,6 +113,14 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
         /// <summary>件数の応答 (text/plain)。</summary>
         public static HttpResponseMessage Count(long count)
             => new(HttpStatusCode.OK) { Content = new StringContent(count.ToString(System.Globalization.CultureInfo.InvariantCulture), Encoding.UTF8, "text/plain") };
+
+        /// <summary>条件つきの PATCH の応答 (実物 26.0.3 と同じ 200 + fmodata.affected_rows。本文なし)。</summary>
+        public static HttpResponseMessage Affected(int count)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK);
+            response.Headers.TryAddWithoutValidation("fmodata.affected_rows", count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            return response;
+        }
 
         public static HttpResponseMessage Error(HttpStatusCode code, string errorCode, string message)
             => Status(code, new JsonObject { ["error"] = new JsonObject { ["code"] = errorCode, ["message"] = message } }.ToJsonString());
@@ -178,6 +191,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness
                 }
                 return Status(HttpStatusCode.OK, json.ToJsonString());
             }
+            //条件つきの PATCH ({表}?$filter=...)。条件で絞らないので、変わった行の数は AffectedRows
+            if (request.Method == HttpMethod.Patch && request.IsFilteredWrite) return Affected(AffectedRows);
             if (request.Method == HttpMethod.Post)
             {
                 var row = request.Json?.AsObject() ?? new JsonObject();

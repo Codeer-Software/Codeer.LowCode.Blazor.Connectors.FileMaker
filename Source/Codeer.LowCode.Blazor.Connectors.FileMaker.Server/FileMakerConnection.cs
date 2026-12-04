@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 {
@@ -243,7 +244,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         }
 
         static bool IsUnreadableSystemTable(FileMakerException e)
-            => e.Kind is FileMakerErrorKind.NotFound or FileMakerErrorKind.Authentication or FileMakerErrorKind.InvalidRequest;
+            => !IsFileUnavailable(e) && e.Kind is FileMakerErrorKind.NotFound or FileMakerErrorKind.Authentication or FileMakerErrorKind.InvalidRequest;
+
+        //ファイルを開けない (802)。種類は NotFound だが、「その表・行・ファイルが無い」として読み飛ばしてはいけない
+        static bool IsFileUnavailable(FileMakerException e) => e.ErrorCode == "802";
 
         async Task<List<JsonElement>> ReadAllRowsAsync(string url)
         {
@@ -283,6 +287,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 
         /// <summary>
         /// 件数を読む。url は <see cref="TableUrl"/> に /$count?$filter=... を付けたもの。応答は text/plain の数字。
+        /// Accept は */* (実物 26.0.3 は Accept: text/plain を含むと HTTP 400・エラー 406 を返す。*/* と application/json は通る)。
         /// </summary>
         internal async Task<long> ReadCountAsync(string url)
         {
@@ -290,7 +295,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             using var response = await SendAsync(() =>
             {
                 var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.Accept.ParseAdd("text/plain");
+                request.Headers.Accept.ParseAdd("*/*");
                 return request;
             }, true);
             var body = (await response.Content.ReadAsStringAsync()).Trim();
@@ -355,6 +360,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         //認証ヘッダーを付けて送るので、このファイルの OData の URL の下だけ (nextLink・Location で別の宛先へ行かない)
         void CheckOwnUrl(string url)
         {
+            //System.Uri に入らない長さ (URL として送れない)
+            if (60000 < url.Length)
+                throw new FileMakerException("The request URL is too long to send to FileMaker Server. The condition has a value that is too long, or the request has too many fields.", FileMakerErrorKind.InvalidRequest);
             if (!IsOwnUrl(url)) throw new FileMakerException("FileMaker returned a link outside of the database URL. It was not followed.", FileMakerErrorKind.Unknown);
         }
 
@@ -463,6 +471,23 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             }
         }
 
+        /// <summary>
+        /// 条件に合う行を更新する (PATCH {表}?$filter=...)。変わった行の数を返す。条件の判定と書き込みは FileMaker の 1 回の要求の中。
+        /// 行の数は応答のヘッダー fmodata.affected_rows で読む (実物 26.0.3: 合う行が無ければ 200 + 0 で、行は作られない)。
+        /// ヘッダーが無い・数字でない応答は、書けたか分からない (結果不明)。
+        /// </summary>
+        internal async Task<int> UpdateWhereAsync(string table, string filter, byte[] json)
+        {
+            var url = TableUrl(table) + OData.ToQueryString(new() { ("$filter", filter) });
+            CheckOwnUrl(url);
+            using var response = await SendAsync(() => CreateWriteRequest(HttpMethod.Patch, url, json), false, UpdateDeleteSuccess);
+            if (response.Headers.TryGetValues("fmodata.affected_rows", out var values) &&
+                int.TryParse(values.FirstOrDefault(), NumberStyles.None, CultureInfo.InvariantCulture, out var affected))
+                return affected;
+            throw new FileMakerException($"FileMaker did not report how many records of '{table}' were updated (fmodata.affected_rows). Whether the record was updated is unknown. Check the record in FileMaker before retrying.",
+                FileMakerErrorKind.WriteResultUnknown, response.StatusCode, string.Empty);
+        }
+
         /// <summary>行を削除する。対象が無ければ false。</summary>
         internal async Task<bool> DeleteAsync(string table, string keyLiteral)
         {
@@ -501,7 +526,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     return request;
                 }, true);
             }
-            catch (FileMakerException e) when (e.Kind == FileMakerErrorKind.NotFound)
+            catch (FileMakerException e) when (e.Kind == FileMakerErrorKind.NotFound && !IsFileUnavailable(e))
             {
                 return null;
             }
@@ -709,12 +734,25 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 }
             }
             catch (JsonException) { }
+            //$metadata のエラーは XML (<m:error><m:code>802</m:code><m:message>...</m:message></m:error>)
+            if (string.IsNullOrEmpty(code) && body.TrimStart().StartsWith('<'))
+            {
+                var c = Regex.Match(body, @"<(?:\w+:)?code>\s*([^<]{1,20}?)\s*</(?:\w+:)?code>");
+                if (c.Success) code = WebUtility.HtmlDecode(c.Groups[1].Value);
+                var m = Regex.Match(body, @"<(?:\w+:)?message>\s*([^<]{1,500}?)\s*</(?:\w+:)?message>");
+                if (c.Success && m.Success) message = WebUtility.HtmlDecode(m.Groups[1].Value);
+            }
 
             var status = (int)response.StatusCode;
+            //長すぎる URL (実物 26.0.3 の nginx は 8,176 バイトを超えると 414・本文は HTML)
+            if (response.StatusCode == HttpStatusCode.RequestUriTooLong)
+                return new FileMakerException("FileMaker Server rejected the request because its URL is too long (HTTP 414). The condition has a value that is too long, or the request has too many fields.", FileMakerErrorKind.InvalidRequest, response.StatusCode, string.Empty);
             var kind = response.StatusCode switch
             {
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => FileMakerErrorKind.Authentication,
                 HttpStatusCode.NotFound => FileMakerErrorKind.NotFound,
+                //ファイルを開けない (無い・閉じている)。実物 26.0.3 は 501 + 802
+                _ when code == "802" => FileMakerErrorKind.NotFound,
                 HttpStatusCode.TooManyRequests => FileMakerErrorKind.ServiceUnavailable,
                 _ when 500 <= status => FileMakerErrorKind.ServiceUnavailable,
                 _ when 400 <= status => FileMakerErrorKind.InvalidRequest,

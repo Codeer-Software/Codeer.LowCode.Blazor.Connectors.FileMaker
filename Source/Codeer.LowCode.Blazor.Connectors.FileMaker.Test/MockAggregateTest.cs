@@ -31,9 +31,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         Task<AggregateResult> AggregateAsync(AggregateCondition condition) => _h.IO.AggregateAsync(condition);
 
         List<MockRecordedRequestView> ApplyRequests(string table)
-            => _h.ListRequests(table).Where(e => e.Query.ContainsKey("$apply")).Select(e => new MockRecordedRequestView(e.Query["$apply"])).ToList();
+            => _h.ListRequests(table).Where(e => e.Query.ContainsKey("$apply")).Select(e => new MockRecordedRequestView(e.Query["$apply"], e.Query.GetValueOrDefault("$filter"))).ToList();
 
-        record MockRecordedRequestView(string Apply);
+        record MockRecordedRequestView(string Apply, string? Filter);
 
         static decimal? Sum(IEnumerable<decimal?> values) => values.Any(e => e != null) ? values.Where(e => e != null).Sum() : null;
 
@@ -68,7 +68,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             //FileMaker で集計する (行を読まない)
             var apply = ApplyRequests("Orders");
             Assert.That(apply, Is.Not.Empty);
-            Assert.That(apply[0].Apply, Does.StartWith("filter(Amount gt 1000)/groupby((CustomerID),aggregate(OrderID with countdistinct as "));
+            //条件は $filter (実物は $apply の filter(...) を断る)
+            Assert.That(apply[0].Filter, Is.EqualTo("Amount gt 1000"));
+            Assert.That(apply[0].Apply, Does.StartWith("groupby((CustomerID),aggregate(OrderID with countdistinct as "));
             Assert.That(_h.ListRequests("Orders").Where(e => !e.Query.ContainsKey("$apply")), Is.Empty);
         }
 
@@ -205,7 +207,43 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 .ToDictionary(g => g.Key, g => Sum(g.Select(e => e.Number("Amount"))));
             Assert.That(expected, Is.Not.Empty);
             Assert.That(result.Rows.ToDictionary(e => (string)e.Key(0)!, e => e.Number(0)), Is.EquivalentTo(expected));
-            Assert.That(ApplyRequests("Orders").Single().Apply, Does.StartWith("filter(CustomerID eq 'C-001')/groupby((CustomerID),"));
+            var apply = ApplyRequests("Orders").Single();
+            Assert.That(apply.Filter, Is.EqualTo("CustomerID eq 'C-001'"));
+            Assert.That(apply.Apply, Does.StartWith("groupby((CustomerID),"));
+        }
+
+        [Test]
+        public async Task 条件つきの集計はfilterで絞ってから集計し型の注釈つきの応答を読む()
+        {
+            //実物 26.0.3: $apply の filter(...) は断られ、$filter=...&$apply=... なら $filter が集計の前に効く。集計値には "別名@type" の注釈が並ぶ
+            var condition = new AggregateCondition("Order") { Condition = Match("Amount.Value", MatchComparison.GreaterThanOrEqual, new DecimalValue { Value = 30000 }) };
+            condition.Groups.Add(new ValueGroup { Variable = "Customer.Value" });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Min, Variable = "OrderDate.Value" });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Max, Variable = "Amount.Value" });
+
+            var result = await AggregateAsync(condition);
+
+            var expected = Orders.Where(e => e.Number("Amount") >= 30000).GroupBy(e => e.Text("CustomerID")!)
+                .ToDictionary(g => g.Key, g => (Count: (decimal?)g.Count(), MinDate: g.Select(e => (DateOnly?)e.Value("OrderDate")).Min(), Max: g.Max(e => e.Number("Amount"))));
+            Assert.That(expected, Is.Not.Empty);
+            Assert.That(result.Rows.ToDictionary(e => (string)e.Key(0)!, e => (e.Number(0), (DateOnly?)e.Value(1), e.Number(2))), Is.EquivalentTo(expected.ToDictionary(e => e.Key, e => (e.Value.Count, e.Value.MinDate, e.Value.Max))));
+            var apply = ApplyRequests("Orders").Single();
+            Assert.That(apply.Filter, Is.EqualTo("Amount ge 30000"));
+            Assert.That(apply.Apply, Does.Not.Contain("filter("));
+        }
+
+        [Test]
+        public async Task 条件に合う行が無い軸ありの集計は0行()
+        {
+            var condition = new AggregateCondition("Order") { Condition = Match("Amount.Value", MatchComparison.GreaterThan, new DecimalValue { Value = 999999999 }) };
+            condition.Groups.Add(new ValueGroup { Variable = "Customer.Value" });
+            condition.Measures.Add(new AggregateMeasure { Function = AggregateFunction.Count });
+
+            var result = await AggregateAsync(condition);
+
+            Assert.That(result.Rows, Is.Empty);
+            Assert.That(ApplyRequests("Orders").Single().Filter, Is.EqualTo("Amount gt 999999999"));
         }
 
         [Test]

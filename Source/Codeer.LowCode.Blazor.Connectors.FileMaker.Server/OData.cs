@@ -171,9 +171,6 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
     /// </summary>
     static class OData
     {
-        /// <summary>結合先を読むときに 1 回の $filter に入れる値の数。</summary>
-        internal const int JoinBatchSize = 50;
-
         static bool IsSimpleName(string name)
         {
             if (string.IsNullOrEmpty(name)) return false;
@@ -184,8 +181,66 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         /// <summary>$select / $filter / $orderby に書く列名。ASCII の英数字と _ だけでなければ "..." で囲む。</summary>
         internal static string Name(string name) => IsSimpleName(name) ? name : "\"" + name + "\"";
 
+        /// <summary>
+        /// 問い合わせのオプションを URL にする。カンマとコロンは符号化しない (実物 26.0.3 は $select / $orderby の区切り・関数の引数の %2C を区切りと読まず
+        /// 8309 / -1002 で断り、日時の値 (2026-12-03T00:00:00Z) の %3A も -1002 で断る。文字の値の中のカンマ・コロンは生でも符号化しても同じに読む)。
+        /// </summary>
         internal static string ToQueryString(List<(string Key, string Value)> query)
-            => query.Count == 0 ? string.Empty : "?" + string.Join("&", query.Select(e => e.Key + "=" + Uri.EscapeDataString(e.Value)));
+            => query.Count == 0 ? string.Empty : "?" + string.Join("&", query.Select(e => e.Key + "=" + EscapeQueryValue(e.Value)));
+
+        /// <summary>問い合わせのオプションの値の符号化 (<see cref="ToQueryString"/> と同じ)。</summary>
+        internal static string EscapeQueryValue(string value) => Uri.EscapeDataString(value).Replace("%2C", ",").Replace("%3A", ":");
+
+        /// <summary>
+        /// 1 回の要求の URL の長さ (バイト) の上限。実物 26.0.3 (Linux・nginx・HTTP/1.1) は URL のパスと問い合わせが 8,176 バイトを超えると 414 を返す。
+        /// </summary>
+        internal const int MaxUrlBytes = 8000;
+
+        /// <summary>
+        /// $filter に使える量 (バイト): 上限から、その要求の $filter 以外の部分 (表の URL・$select・$orderby・$apply など) を引いた残り。
+        /// $filter 以外だけで上限に近い要求 (列の多い $select) でも、条件を 1 つずつは送れるだけ残す (そのときは 414 になりうる)。
+        /// </summary>
+        internal static int FilterRoom(string tableUrl, int otherQueryLength) => Math.Max(MinFilterRoom, MaxUrlBytes - tableUrl.Length - otherQueryLength - 10);
+
+        internal const int MinFilterRoom = 1000;
+
+        /// <summary>$select の URL での長さ (列が無ければ 0)。</summary>
+        internal static int SelectLength(IEnumerable<string> columns)
+        {
+            var names = columns.Distinct().Select(Name).ToList();
+            return names.Count == 0 ? 0 : EscapeQueryValue(string.Join(",", names)).Length + 9;
+        }
+
+        /// <summary>集めた値 1 つの量 ("(列 eq 値) or " の URL での長さ)。</summary>
+        internal static int ValueCost(string column, string literal) => EscapeQueryValue(Name(column)).Length + EscapeQueryValue(literal).Length + 22;
+
+        /// <summary>比較 1 つの量 ("(比較) and " の URL での長さ)。</summary>
+        internal static int TermCost(string text) => EscapeQueryValue(text).Length + 16;
+
+        /// <summary>集めた値の not に足す量 ("(列 ne null) and ((列 eq null) or not (...))" の値以外の長さ)。</summary>
+        internal static int NotValuesCost(string column) => 2 * EscapeQueryValue(Name(column)).Length + 70;
+
+        /// <summary>値を、量の合計が room 以下の組に分ける (1 つで room を超える値はそれだけの組)。</summary>
+        internal static List<List<T>> Batches<T>(IEnumerable<T> items, Func<T, int> cost, int room)
+        {
+            var batches = new List<List<T>>();
+            var batch = new List<T>();
+            var used = 0;
+            foreach (var item in items)
+            {
+                var c = cost(item);
+                if (batch.Count != 0 && room < used + c)
+                {
+                    batches.Add(batch);
+                    batch = new List<T>();
+                    used = 0;
+                }
+                batch.Add(item);
+                used += c;
+            }
+            if (batch.Count != 0) batches.Add(batch);
+            return batches;
+        }
 
         //値の書式 (条件・キー・書き込みの全部でこの関数を使う)。小数秒はあるときだけ出る
         const string DateFormat = "yyyy-MM-dd";
@@ -236,6 +291,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         }
 
         internal static string StringLiteral(string text) => "'" + text.Replace("'", "''") + "'";
+
+        /// <summary>
+        /// contains の探す文字のリテラル。実物 26.0.3 の contains は % (任意の文字の並び) と _ (任意の 1 文字) をワイルドカード、\ をエスケープとして読む
+        /// (eq は文字どおり)。文字として探すよう \ を前に付ける。
+        /// </summary>
+        internal static string ContainsLiteral(string text) => StringLiteral(text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_"));
 
         /// <summary>
         /// 列の種類に合わせた値のリテラル (結合の突き合わせ・行のキー)。数字の列に数字でない文字を当てるなど、合う行が無いと決まる値は null。

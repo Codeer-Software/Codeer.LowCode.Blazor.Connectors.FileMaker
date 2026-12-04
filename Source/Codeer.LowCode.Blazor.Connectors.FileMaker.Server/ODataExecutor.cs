@@ -8,7 +8,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
     /// <summary>
     /// 読み出しの計画 (<see cref="ODataRead"/> / <see cref="ODataAggregate"/>) を OData の要求で実行する。
     /// 別の表を読んで値を集める条件 (結合先の列の条件・一覧をまたぐ条件) は、値を集めてから主表の条件 (列 eq a or 列 eq b ...) に読み替える。
-    /// 1 回の要求に入れる値の数 (<see cref="OData.JoinBatchSize"/>) を超えるときは要求を分けて全部読み、メモリで重ね・並べ・ページを切る。
+    /// 条件が 1 回の要求の URL に収まらない (<see cref="Fits"/>) ときは要求を分けて全部読み、メモリで重ね・並べ・ページを切る。
     /// どの読み方でも MaxRows を超えたらエラーにする (黙って切り捨てない)。
     /// </summary>
     static class ODataExecutor
@@ -30,7 +30,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 }
                 filter = null;
             }
-            var fits = Fits(filter);
+            //$filter に使える量は、この要求の $filter 以外の部分 ($select・$orderby・ページ) を引いた残り
+            read.Filter = null;
+            var fits = Fits(filter, OData.FilterRoom(connection.TableUrl(read.Table), read.ToQuery().Length));
             read.Filter = filter == null || !fits ? null : OData.Render(filter, true);
             //条件に合う行を全部読む読み方か (要求を分ける・結合先の列で並べる)。そのときは件数も読んだ行を数える
             var readsAll = !fits || read.HasJoinedOrder;
@@ -244,22 +246,25 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return values;
         }
 
-        /// <summary>条件を 1 回の要求に書けるか (集めた値と比較の数が <see cref="OData.JoinBatchSize"/> 以下。集めた値が無い条件はそのまま書く)。</summary>
-        internal static bool Fits(FilterNode? filter) => filter == null || !HasValues(filter) || Atoms(filter) <= OData.JoinBatchSize;
+        /// <summary>条件を 1 回の要求に書けるか (集めた値と比較の量が room (<see cref="OData.FilterRoom"/>) 以下。集めた値が無い条件は分けられないのでそのまま書く)。</summary>
+        internal static bool Fits(FilterNode? filter, int room) => filter == null || !HasValues(filter) || Atoms(filter) <= room;
 
         static bool HasValues(FilterNode node) => OData.HasValues(node);
 
-        //比較の数 (集めた値は値の数。その not は列が空の行を明示する比較も数える)
+        //条件の量 (URL にしたときの $filter のバイト数の上界 = OData.ValueCost / TermCost。集めた値の not は列が空の行を明示する比較も数える)
         static int Atoms(FilterNode node) => node switch
         {
-            ValuesNode values => values.Values.Count,
-            NotNode { Child: ValuesNode values } => values.Values.Count + 1,
-            TermNode => 1,
+            ValuesNode values => values.Values.Sum(e => OData.ValueCost(values.Column, e.Literal)) + NestCost,
+            NotNode { Child: ValuesNode values } => values.Values.Sum(e => OData.ValueCost(values.Column, e.Literal)) + OData.NotValuesCost(values.Column),
+            TermNode term => OData.TermCost(term.Text),
             NotNode not => Atoms(not.Child),
-            AndNode and => and.Children.Sum(Atoms),
-            OrNode or => or.Children.Sum(Atoms),
+            AndNode and => and.Children.Sum(Atoms) + and.Children.Count * NestCost,
+            OrNode or => or.Children.Sum(Atoms) + or.Children.Count * NestCost,
             _ => 0,
         };
+
+        //and / or の子 1 つごとの括弧と区切り ("(...) and " の URL での長さ)
+        const int NestCost = 12;
 
         //条件なしで全部読む (MaxRows まで)
         static async Task<List<Dictionary<string, object?>>> ReadAllAsync(FileMakerConnection connection, string table, FileMakerTableDefinition definition, List<string> columns, int maxRows)
@@ -272,7 +277,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
 
         /// <summary>
         /// 条件に合う行を全部読む (順不同・MaxRows まで)。columns が空なら $select を付けない (全部の列)。
-        /// 1 回の要求に書けない条件 (集めた値と比較の数が <see cref="OData.JoinBatchSize"/> を超える) は、and でつながる条件ごとに分けて:
+        /// 1 回の要求に書けない条件 (集めた値と比較の量が URL に収まらない = <see cref="Fits"/>) は、and でつながる条件ごとに分けて:
         /// <list type="bullet">
         /// <item>集めた値を含まない条件 (主表の比較) と、集めた値を含む条件のうち収まるもの (値の少ない順) は要求に書く</item>
         /// <item>残りの条件は読んだ行をメモリで評価する。要求には、その条件の集めた値との一致を「真」に緩めた条件 (主表の比較だけ) を書いて読む行を絞る。
@@ -287,7 +292,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             var select = columns.ToList();
             filter = OData.PushNotToValues(filter);
             if (filter is ConstNode constant) return constant.Value ? await ReadAllAsync(connection, table, definition, select, maxRows) : new();
-            if (Fits(filter)) return await ReadOnceAsync(connection, table, definition, filter, select, maxRows);
+            //$filter に使える量。$select は、メモリで評価する条件の列を足した一番長い形で見積もる
+            var budget = OData.FilterRoom(connection.TableUrl(table),
+                select.Count == 0 ? 0 : OData.SelectLength(select.Concat(definition.KeyColumns).Concat(ValueColumns(filter))));
+            if (Fits(filter, budget)) return await ReadOnceAsync(connection, table, definition, filter, select, maxRows);
 
             //and でつながる条件ごとに、要求に書くか (inRequest) メモリで評価するかを決める
             var conjuncts = filter is AndNode top ? top.Children : new List<FilterNode> { filter };
@@ -302,7 +310,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             foreach (var i in indices.Where(i => !inRequest[i]).OrderBy(i => Atoms(conjuncts[i])).ToList())
             {
                 var extra = Atoms(conjuncts[i]) - Atoms(relaxed[i]);
-                if (OData.JoinBatchSize - termRoom < used + extra) continue;
+                if (budget - termRoom < used + extra) continue;
                 inRequest[i] = true;
                 used += extra;
             }
@@ -321,8 +329,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             var pieces = new List<FilterNode?> { null };
             if (driver != null)
             {
-                var room = OData.JoinBatchSize - Atoms(baseFilter) - termRoom;
-                if (0 < room)
+                var room = budget - Atoms(baseFilter) - termRoom;
+                if (MinPieceRoom <= room)
                 {
                     pieces = DriverPieces(conjuncts[driver.Value], room);
                 }
@@ -376,6 +384,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             return result;
         }
 
+        //値を組に分けて要求に書くのに要る空き (これより狭いと組が細かくなりすぎるので、その条件もメモリで評価する)
+        const int MinPieceRoom = 500;
+
         //1 回の要求で読む (MaxRows まで)
         static async Task<List<Dictionary<string, object?>>> ReadOnceAsync(
             FileMakerConnection connection, string table, FileMakerTableDefinition definition, FilterNode filter, List<string> select, int maxRows)
@@ -406,15 +417,15 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             _ => false,
         };
 
-        //値を組に分けた要求の条件: 一致は値 room 個ずつ、主表の比較はまとめて 1 つ。どれかに合う行がその条件に合う行
+        //値を組に分けた要求の条件: 一致は値を量 room ずつ、主表の比較はまとめて 1 つ。どれかに合う行がその条件に合う行
         static List<FilterNode?> DriverPieces(FilterNode driver, int room)
         {
             var children = driver is OrNode or ? or.Children : new List<FilterNode> { driver };
             var pieces = new List<FilterNode?>();
             foreach (var values in children.OfType<ValuesNode>())
             {
-                for (var start = 0; start < values.Values.Count; start += room)
-                    pieces.Add(new ValuesNode(values.Column, values.Values.Skip(start).Take(room).ToList()));
+                foreach (var batch in OData.Batches(values.Values, e => OData.ValueCost(values.Column, e.Literal), room))
+                    pieces.Add(new ValuesNode(values.Column, batch));
             }
             var others = children.Where(e => e is not ValuesNode).ToList();
             if (others.Count != 0) pieces.Add(others.Count == 1 ? others[0] : new OrNode(others));
@@ -520,7 +531,8 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
             var mainMeasures = measures.Where(e => e.Column != null && e.Column.Alias == plan.MainAlias).ToList();
             //結合先の列の合計・平均・重複なしの件数は行ごとに数える (細かく集計した値からは出せない) のでメモリで集計する
             var joinedRowMeasures = measures.Any(e => e.Column != null && e.Column.Alias != plan.MainAlias && e.Function is not (AggregateFunction.Min or AggregateFunction.Max));
-            var useApply = plan.Definition.KeyColumns.Count == 1 && Fits(filter) && !joinedRowMeasures &&
+            var useApply = plan.Definition.KeyColumns.Count == 1 && !joinedRowMeasures &&
+                           Fits(filter, OData.FilterRoom(connection.TableUrl(plan.Table), ApplyQuery(plan, null, fineColumns, mainMeasures).Length)) &&
                            !(needMerge && mainMeasures.Any(e => e.Function is AggregateFunction.Avg or AggregateFunction.CountDistinct));
 
             var members = new List<Member>();
@@ -755,9 +767,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         };
 
         /// <summary>
-        /// $apply の文: [filter(条件)/]groupby((列,...),aggregate(キー with countdistinct as clb_n, 列 with sum as clb_m0, ...)) か、軸が無ければ aggregate(...)。
+        /// $apply の文: groupby((列,...),aggregate(キー with countdistinct as clb_n, 列 with sum as clb_m0, ...)) か、軸が無ければ aggregate(...)。
+        /// 条件は $apply の filter(...) でなく $filter に書く (<see cref="ApplyQuery"/>。実物 26.0.3 は filter(...) の変換を -1002 で断り、$filter を集計の前に当てる)。
         /// </summary>
-        internal static string ApplyText(ODataAggregate plan, FilterNode? filter, List<string> fineColumns, List<AggregateValue> mainMeasures)
+        internal static string ApplyText(ODataAggregate plan, List<string> fineColumns, List<AggregateValue> mainMeasures)
         {
             var items = new List<string> { $"{OData.Name(plan.Definition.KeyColumns[0])} with countdistinct as {CountAlias}" };
             for (var i = 0; i < mainMeasures.Count; i++)
@@ -765,16 +778,22 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 items.Add($"{OData.Name(mainMeasures[i].Column!.Column)} with {ApplyFunction(mainMeasures[i].Function)} as {MeasureAlias(i)}");
             }
             var aggregate = "aggregate(" + string.Join(",", items) + ")";
-            var transformations = new List<string>();
-            if (filter != null) transformations.Add("filter(" + OData.Render(filter, true) + ")");
-            transformations.Add(fineColumns.Count == 0 ? aggregate : "groupby((" + string.Join(",", fineColumns.Select(OData.Name)) + ")," + aggregate + ")");
-            return string.Join("/", transformations);
+            return fineColumns.Count == 0 ? aggregate : "groupby((" + string.Join(",", fineColumns.Select(OData.Name)) + ")," + aggregate + ")";
+        }
+
+        /// <summary>集計の要求の問い合わせ: [$filter=条件&amp;]$apply=...。</summary>
+        internal static string ApplyQuery(ODataAggregate plan, FilterNode? filter, List<string> fineColumns, List<AggregateValue> mainMeasures)
+        {
+            var query = new List<(string, string)>();
+            if (filter != null) query.Add(("$filter", OData.Render(filter, true)));
+            query.Add(("$apply", ApplyText(plan, fineColumns, mainMeasures)));
+            return OData.ToQueryString(query);
         }
 
         static async Task<List<Member>> ReadApplyAsync(FileMakerConnection connection, ODataAggregate plan, FilterNode? filter, List<string> fineColumns,
             List<AggregateValue> mainMeasures, int maxRows)
         {
-            var url = connection.TableUrl(plan.Table) + OData.ToQueryString(new() { ("$apply", ApplyText(plan, filter, fineColumns, mainMeasures)) });
+            var url = connection.TableUrl(plan.Table) + ApplyQuery(plan, filter, fineColumns, mainMeasures);
             var members = new List<Member>();
             foreach (var element in await FileMakerConnector.ReadRowsAsync(connection, url, null, maxRows))
             {

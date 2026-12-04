@@ -1,5 +1,6 @@
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Server;
 using Codeer.LowCode.Blazor.Connectors.FileMaker.Test.Harness;
+using Codeer.LowCode.Blazor.DataIO.Connectors;
 using Codeer.LowCode.Blazor.Repository;
 using Codeer.LowCode.Blazor.Repository.Data;
 using Codeer.LowCode.Blazor.Repository.Match;
@@ -205,6 +206,69 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(await IdsAsync("Customer", Match("CompanyName.Value", MatchComparison.Like, new StringValue { Value = "%_" })), Is.EqualTo(new[] { "C-901" }));
             Assert.That(await IdsAsync("Customer", Match("CompanyName.Value", MatchComparison.Like, new StringValue { Value = "0%" })), Is.EqualTo(new[] { "C-901" }));
         }
+
+        [TestCase("a%c", "C-911")]
+        [TestCase("a_c", "C-912")]
+        [TestCase("a\\c", "C-913")]
+        [TestCase("abc", "C-914")]
+        public async Task 部分一致のパーセントと下線とバックスラッシュは文字として効き大文字小文字を区別する(string text, string expected)
+        {
+            //実物の contains は % _ をワイルドカード、\ をエスケープとして読む (モックも同じ)。コネクターは \ を付けて文字にする
+            var values = new Dictionary<string, string> { ["C-911"] = "xa%cx", ["C-912"] = "xa_cx", ["C-913"] = "xa\\cx", ["C-914"] = "xabcx", ["C-915"] = "xABCx", ["C-916"] = "xaZcx" };
+            foreach (var (id, value) in values) _h.Mock.AddRow("Customers", new Dictionary<string, object?> { ["CustomerID"] = id, ["会社名"] = value });
+
+            Assert.That(await IdsAsync("Customer", Match("CompanyName.Value", MatchComparison.Like, new StringValue { Value = text })), Is.EqualTo(new[] { expected }));
+        }
+
+        //長さ 0 の文字との比較 (本体の部品を直接渡す。'' は実物の $filter に書けないので、空の値の比較になる)。空はどの文字よりも小さい
+        [TestCase(ConnectorComparison.Equal, "null")]
+        [TestCase(ConnectorComparison.LessThanOrEqual, "null")]
+        [TestCase(ConnectorComparison.NotEqual, "notnull")]
+        [TestCase(ConnectorComparison.GreaterThan, "notnull")]
+        [TestCase(ConnectorComparison.GreaterThanOrEqual, "all")]
+        [TestCase(ConnectorComparison.LessThan, "none")]
+        public async Task 長さ0の文字との比較は空の値との比較になる(ConnectorComparison comparison, string expected)
+        {
+            var ids = await SelectIdsAsync(new ConnectorCompareCondition { Column = new ConnectorColumnRef { Name = "Prefecture" }, Comparison = comparison, Value = string.Empty });
+
+            Assert.That(ids, Is.EqualTo(PrefectureIds(expected)));
+            Assert.That(_h.Mock.Requests.Select(e => e.PathAndQuery), Has.None.Contains("%27%27"));
+        }
+
+        [Test]
+        public async Task 長さ0の文字を含むInとNotIn()
+        {
+            var values = new List<object> { string.Empty, "東京都" };
+
+            var inIds = await SelectIdsAsync(new ConnectorInCondition { Column = new ConnectorColumnRef { Name = "Prefecture" }, Values = values });
+            var notInIds = await SelectIdsAsync(new ConnectorInCondition { Column = new ConnectorColumnRef { Name = "Prefecture" }, Values = values, IsNot = true });
+            var onlyEmpty = await SelectIdsAsync(new ConnectorInCondition { Column = new ConnectorColumnRef { Name = "Prefecture" }, Values = new List<object> { string.Empty }, IsNot = true });
+
+            Assert.That(inIds, Is.EqualTo(Customers.Where(e => e.Text("Prefecture") is null or "東京都").Select(e => e.Text("CustomerID"))));
+            Assert.That(notInIds, Is.EqualTo(Customers.Where(e => e.Text("Prefecture") is { } p && p != "東京都").Select(e => e.Text("CustomerID"))));
+            Assert.That(onlyEmpty, Is.EqualTo(PrefectureIds("notnull")));
+        }
+
+        //顧客の Id (作った順)。条件は部品で直接渡す
+        async Task<List<string>> SelectIdsAsync(ConnectorCondition where)
+        {
+            var result = await _h.Connector.SelectAsync(new ConnectorSelectQuery
+            {
+                Source = new ConnectorRowSource { TableName = "Customers", Where = where },
+                Columns = new() { new ConnectorColumnRef { Name = "CustomerID" } },
+                OrderBy = new() { new ConnectorColumnOrder { Column = new ConnectorColumnRef { Name = "CustomerID" } } },
+            });
+            return result.Rows.Select(e => (string)e[0]!).ToList();
+        }
+
+        List<string> PrefectureIds(string kind)
+            => Customers.Where(e => kind switch
+            {
+                "null" => e.Text("Prefecture") == null,
+                "notnull" => e.Text("Prefecture") != null,
+                "all" => true,
+                _ => false,
+            }).Select(e => e.Text("CustomerID")!).ToList();
 
         // ---------------------------------------------------------------- In / NotIn / null
 
@@ -510,7 +574,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
                 var link = Field<LinkFieldData>(item, "Customer")!;
                 Assert.That(link.DisplayText, Is.EqualTo(companies[link.Value!]));
             }
-            //結合先は 1 回の要求で読む (値は 50 個ずつ)
+            //結合先は 1 回の要求で読む (値は URL に収まる分ずつ)
             Assert.That(_h.ListRequests("Customers"), Has.Count.EqualTo(1));
         }
 
@@ -571,11 +635,12 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         }
 
         [Test]
-        public async Task 結合先の値は50個ずつ読む()
+        public async Task 結合先の値はURLに収まる分ずつ読む()
         {
+            //キー 1 つが URL で 190 バイトほど。60 社 (と既存の 20 社) は 1 回の要求に入らない
             for (var i = 0; i < 60; i++)
             {
-                var key = $"X-{i:D3}";
+                var key = $"X-{i:D3}" + new string('x', 150);
                 _h.Mock.AddRow("Customers", new Dictionary<string, object?> { ["CustomerID"] = key, ["会社名"] = "会社 " + key });
                 _h.Mock.AddRow("Orders", new Dictionary<string, object?> { ["CustomerID"] = key, ["OrderDate"] = new DateOnly(2026, 1, 1) });
             }
@@ -585,8 +650,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(items, Has.Count.EqualTo(85));
             var companies = Customers.ToDictionary(e => e.Text("CustomerID")!, e => e.Text("会社名"));
             Assert.That(items.Select(e => Field<LinkFieldData>(e, "Customer")!.DisplayText), Is.EqualTo(items.Select(e => companies[Field<LinkFieldData>(e, "Customer")!.Value!])));
-            //顧客は 80 社 → 50 + 30
+            //顧客は 80 社 → URL の長さで 2 回 (どの URL も上限以内)
             Assert.That(_h.ListRequests("Customers"), Has.Count.EqualTo(2));
+            Assert.That(_h.Mock.Requests.Select(e => System.Text.Encoding.UTF8.GetByteCount(e.PathAndQuery)), Has.All.LessThanOrEqualTo(MockFileMaker.MaxUrlBytes));
         }
 
         [Test]
