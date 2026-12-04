@@ -38,6 +38,13 @@ Source/
 │   └── SpecDocs/FileMaker.md           # AI が FileMaker のモジュールを設計するための仕様 (デザイン側のことだけを書く)
 ├── FileMaker.Mock/                                      # FileMaker の OData API のモック (ASP.NET Core・SQLite のインメモリ)。パッケージにしない
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker.Test/     # NUnit。HTTP の偽物 (Harness/FakeFileMaker) の単体テストと、モック (TestServer) + 本体の ModuleDataIO の結合テスト (Mock*Test・Harness/MockHarness)
+├── Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest/   # NUnit の GUI テスト。Example のデザイナを起動して Friendly で操作する (NetSuite の DesignerTest と同じ作り)
+│   ├── Harness/MockServer.cs          # モックを Kestrel で 127.0.0.1 の空きポートに立てる (要求を数える・止めて立て直す)
+│   ├── Harness/DesignProject.cs       # テストごとの一時フォルダ: Example/Design の写し (手元の designer.settings.Development.json と .ide は写さない) と Main の SQLite (Example/Data/main.sql)
+│   ├── Harness/DesignerSteps.cs       # メタ情報の更新のメニューを押して成功のトーストを待つ・期待値のファイルを FileMakerMetadataFile.UpdateAsync で直接作る
+│   ├── Drivers/DesignerDriver.cs      # 起動 (引数で app.clprj を開く)・メニュー・トースト・MessageWindow・表の定義・表からモジュール作成・デザインチェック
+│   ├── FileMakerDesignerTest.cs       # モック相手
+│   └── LiveFileMakerDesignerTest.cs   # 実物相手 ([Explicit]・Category Live)
 └── Example/                                             # サンプル (パッケージにしない)。動かし方は Docs/Example.md
     ├── LowCodeApp.Designer/         # コネクターを組み込んだデザイナ (WPF・net8)。結線の見本 (App.xaml.cs / DbAccessorFactory.cs)。Design の AppUser のため Extras.Designer も組み込む
     ├── LowCodeApp.Server/ LowCodeApp.Client/ LowCodeApp.Client.Shared/   # Web アプリ (net10)。NetSuite の Example (Starter の Cookie ホストを書き出したもの) と同じ
@@ -67,6 +74,27 @@ MSBUILDDISABLENODEREUSE=1 dotnet test Codeer.LowCode.Blazor.Connectors.FileMaker
 
 `.Designer` と `Example/LowCodeApp.Designer` は WPF なので dotnet CLI ではなく VS の MSBuild でビルドする
 (`"C:/Program Files/Microsoft Visual Studio/2022/Professional/MSBuild/Current/Bin/MSBuild.exe" <csproj> -restore -m:1 -v:m -p:UseSharedCompilation=false`)。
+
+### GUI テスト (DesignerTest)
+
+`DesignerTest` も WPF なので VS の MSBuild でビルドする (ビルドすると Example のデザイナも先にビルドされる)。テストの実行は別コマンドで `dotnet test` (出力の dll を渡す)。
+
+```bash
+cd Source
+MSBUILDDISABLENODEREUSE=1 "C:/Program Files/Microsoft Visual Studio/2022/Professional/MSBuild/Current/Bin/MSBuild.exe" Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest/Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest.csproj -restore -m:1 -v:m -p:UseSharedCompilation=false
+dotnet test Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest/bin/Debug/net8.0-windows/Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest.dll
+# 実物 (拇印は実行時に環境変数で渡す。パスワードはユーザー環境変数 CLB_FILEMAKER_TEST_PASSWORD)
+CLB_FILEMAKER_TEST_THUMBPRINT=<拇印> dotnet test Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest/bin/Debug/net8.0-windows/Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest.dll --filter "TestCategory=Live"
+```
+
+- 実行するとデザイナの画面が実際に立ち上がる (テストごとに起動して閉じる)。操作中はマウス・キーボードに触らない。CLB のライセンスを登録したマシンで動かす
+- デザインはテストごとに `Example/Design` を一時フォルダ (`%TEMP%/FileMakerDesignerTest/<guid>/Design`) に写して開く (リポジトリの `Example/Design` は書き換えない)。写しの `designer.settings.Development.json` (Main = 一時フォルダの SQLite・FileMaker の接続文字列) はテストが書き、終わりにフォルダごと消す
+- 1 回の起動に上限 (120 秒) があり、超えるとそのテストが起動したデザイナだけを止める。待ちは全部タイムアウト付き (既定 30 秒・FileMaker に届かないときのエラーは 60 秒)
+- WebView (Blazor) の中は WPF のラッパーで触れないので、表からのモジュール作成とデザインチェックは対象プロセスの中の API を直接呼ぶ (NetSuite と同じ)
+- モック相手 (7 件): 開く (FileMaker のモジュールを開けてデザインチェック 0 件・開くだけでは要求を送らない)・メタ情報の更新 (ファイルを消して / 中身を変えておいて、同じモックから `FileMakerMetadataFile.UpdateAsync` で直接作ったファイルと同じ内容になる・値一覧も入る)・
+  更新の後の表の列 (型) と表からのモジュール作成・モックを止めた / 誤ったパスワード (モックのもの) の更新 (MessageWindow のエラー・ファイルが変わらない)・メタ情報のファイルが無いときの表示
+- 実物相手 (`LiveFileMakerDesignerTest`・`[Explicit]`・読むだけ): 接続先は `Live*Test` と同じ環境変数 (`CLB_FILEMAKER_TEST_PASSWORD` 必須・`CLB_FILEMAKER_TEST_THUMBPRINT` は接続文字列の `CertificateThumbprint`・HOST / DATABASE / USER は既定あり)。
+  デザイナは接続文字列を設定のファイルからしか読まないので、一時フォルダの写しの `designer.settings.Development.json` にだけ書き、テストの終わりに (失敗しても) 消す。誤ったパスワードは送らない
 
 ## 設計: 本体のコネクター (IDataSourceConnector) として載せる (OData API)
 

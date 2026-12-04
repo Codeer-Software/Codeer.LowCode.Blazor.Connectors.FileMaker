@@ -38,6 +38,7 @@
 | ログインの確認 | サンプルの `AccountController.LoginFileMaker` と同じ呼び方 (`VerifyAccountAsync`・identityScript = `CLBIdentity`) は確認済み (営業・閲覧のみ・値一覧なし・一部の表のアカウントで名前とアクセス権セット名、スクリプトを実行できないアカウントは失敗)。サンプルが使う `FromDataSources` の接続は、接続文字列に `CertificateThumbprint` が無いと OS の証明書の検証だけなので、実物の既定の自己署名の証明書には TLS でつながらず `Failed` になる (資格情報は送られない) | `LiveSchemaTest.LocalAccountPermissions` / `LiveScriptAccountTest` / `LiveContainerModuleTest.事実の記録_FromDataSourcesの接続は拇印なしでは自己署名の証明書の実物につながらない` |
 | 自己署名の証明書 (`CertificateThumbprint`) | 公開の入口 `FromDataSources` の接続で、SHA-1 / SHA-256 (`:` 区切りの小文字も) の拇印なら一覧 (`StatusMaster` 3 件) と `VerifyAccountAsync` (identityScript = `CLBIdentity`) が通る。拇印なし・1 文字違う拇印は TLS で止まる (`ServiceUnavailable`・InnerException に `AuthenticationException` = パスワードは送られない) | `LiveCertificateTest` (10 件) |
 | サンプルアプリのブラウザでの操作 | `Source/Example` を実物 (`CertificateThumbprint` つき) に向けて Playwright で操作 (デザインはリポジトリの外に写してメタ情報を実物から更新)。admin のログイン、顧客の作成 (値一覧の状態・日本語・小数の与信限度額がそのまま入る)・一覧・会社名と状態での検索・更新・削除、商品の作成と同時のカタログのアップロード・ダウンロード (日本語のファイル名と中身が一致)・差し替え・ほかの項目だけの更新でファイルが残る・消す ($value は 204)・削除、受注の作成 (顧客のリンク・明細 2 行・シリアル番号の採番・明細の UUID・税込金額の計算フィールド)・2 つのタブで同じ受注を更新して後のタブに競合の表示・論理削除 (`Deleted` = 1 で一覧から消える)、受注の一覧の会社名での検索、「商品から受注を探す」(明細の項目)・「顧客別の売上」(集計)・「受注件数 (スクリプト)」(`CountOrders` の結果 1)、操作ログ (ROWID の表・担当者のリンクの表示)、担当者 (複合キー = 保存・削除は分かるエラー)、FileMaker のアカウントでのログイン (`taro.yamada@example.com` で「ログイン中: 山田 太郎」・`AppUser` に行の無い `hanako.sato@example.com` と誤ったパスワードは「ログインに失敗しました」) | 2026-12-04 手動 (Playwright・テストにはしていない) |
+| デザイナの画面からのメタ情報の更新 | サンプルのデザイナ (`Example/LowCodeApp.Designer`) を起動して Friendly で操作 (デザインは一時フォルダの写し・接続文字列は写しの設定に `CertificateThumbprint` つき)。Tools > FileMaker のメタ情報を更新 で成功のトーストが出て、ServerFiles のファイルが実物の定義と値一覧になる (10 表・`Staff` は複合キー・`AuditLog` は `ROWID`・値一覧 5 つで名前に記号のある `区分 A/B (テスト)` は値 A / B / C & D / E/F)。更新の後にデザイナの表の列 (型) が出て、表 `Customers` からモジュールを作れる。誤ったパスワードと止まった相手はモックで確認 (実物には送らない) | `LiveFileMakerDesignerTest` (1 件) / `FileMakerDesignerTest` (モック 7 件) |
 
 2026-12-04 の実行結果 (2 回目・修正後): 通常テスト 823 件成功。実機テスト (`LiveFileMakerTest` と下の 2 件を除く全部) 222 件のうち 215 件成功・7 件失敗 → 7 件のうち 6 件はテストの期待 (囲んだ名前・実物の種類) と既知の制限の書き直しで成功。
 残る失敗は 1 件 (`LiveContainerStorageTest.日本語と空白と記号のファイル名("a b+c%20&#=;,!.txt")`: コネクターが名前の `%` を符号化しないので、実物が `%20` を空白に戻す)。
@@ -55,6 +56,8 @@
 2026-12-04 の実行結果 (6 回目・TLS の接続を確立できないときのメッセージを分け、送り直さないようにした後): 通常テスト 863 件成功。実機テスト (同じ範囲) 242 件すべて成功 (3 回目に 1 件失敗したタイムスタンプのテストは、サーバーと PC の時計のずれの許容を広げて成功)。
 続けてサンプルアプリをブラウザで実物に向けて操作 (上の表)。後片付けで画面と OData で作った行を消し、`verify_odata.ps1 -Schema` が通り 8 表が 0 件 (`StatusMaster` 3 件) であることを確認。
 
+2026-12-05 の実行結果 (デザイナの GUI テスト `Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest` を足した): モック相手 7 件成功・実物相手 (`LiveFileMakerDesignerTest`) 1 件成功。通常テスト 863 件成功。
+
 既知の制限 (実物の事実とコネクターの今の動きをテストで固定。テスト名は `既知の制限_`): `ROWMODID` は版にできない (定義に無いので送らずに断る)・ファイル名の `"` / `\` (実物が `_` にする) と `/` (実物が最後の `/` より後ろだけを名前にする。コネクターはそのまま送る)・更新で必須を空にすると 8309 (作成は 509)・空のパスワードのアカウント (実物は通るが送らずに断る)。
 
 実機テストで流していないもの: `LiveSingleTableTest` の「アカウントの確認」「誤ったパスワード」(誤ったパスワードを重ねると連携用のアカウントが約 5 分ロックされるため。単独では 2026-12-03 に確認済み)、`LiveFileMakerTest` (元の表に行を残すため)。
@@ -62,7 +65,7 @@
 ### まだ確かめていないもの
 
 - **オブジェクトフィールド**: 参照で保存したオブジェクト・主キーがオブジェクトフィールドの表・Office などほかの種類。`text/plain` に変わる拡張子が `.txt` のほかにあるか
-- **サンプルアプリの残り**: デザイナの画面 (GUI) からの Tools > FileMaker のメタ情報を更新 とデプロイ (2026-12-04 は同じ処理の `FileMakerMetadataFile.UpdateAsync` を小さな道具から、デプロイはデザイナの `deploy` コマンドで行った)・アプリの https のプロファイル・正式な証明書の FileMaker Server
+- **サンプルアプリの残り**: デザイナの画面 (GUI) からのデプロイ (2026-12-04 はデザイナの `deploy` コマンドで行った。画面からのメタ情報の更新は 2026-12-05 に確認済み = 上の表)・アプリの https のプロファイル・正式な証明書の FileMaker Server
 - **環境**: 26.0.3 以外の版 (条件つきの更新の件数のヘッダー `fmodata.affected_rows` を返すか)、Windows 版の FileMaker Server・リバースプロキシ (URL の長さの上限)、FileMaker Cloud、
   ファイルを閉じた状態 (FileMaker Server の管理コンソールの資格情報が要る。開閉のスクリプトは `Local\FMLoginProbe` に用意済み)
 
