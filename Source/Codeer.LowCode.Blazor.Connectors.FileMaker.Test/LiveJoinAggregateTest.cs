@@ -161,7 +161,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
 
         AggregateCondition Orders() => new("Order") { Condition = _set.OwnOrders };
 
-        static AggregateMeasure Measure(AggregateFunction function, string? variable = null) => new() { Function = function, Variable = variable };
+        static AggregateMeasure Measure(AggregateFunction function, string variable = "") => new() { Function = function, Variable = variable };
 
         [Test]
         public async Task リンク先の列の軸で全部の集計関数()

@@ -642,6 +642,430 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(write.Message, Does.Not.Contain("fms.example.com"));
         }
 
+        // ---------------------------------------------------------------- つながる前の失敗 (何も送られていない)
+
+        const string NotSentMessage = "Could not connect to FileMaker Server, so nothing was sent.";
+        const string TlsMessage = "Could not establish a TLS connection to FileMaker Server, so nothing was sent. Usually the server certificate is not trusted: install a certificate trusted by this machine on FileMaker Server, or set CertificateThumbprint in the connection string to the thumbprint of its certificate.";
+
+        //本文のある書き込み (作成・更新・条件つきの更新・スクリプト。引数なしのスクリプトは空の本文を付けて送る)。つながる前の失敗は「送られていない」
+        static IEnumerable<TestCaseData> BodyWrites()
+        {
+            yield return new TestCaseData("Create");
+            yield return new TestCaseData("Update");
+            yield return new TestCaseData("UpdateWhere");
+            yield return new TestCaseData("ScriptWithParameter");
+            yield return new TestCaseData("ScriptWithoutParameter");
+        }
+
+        //本文の無い書き込み (削除)。送った後の切断を .NET が自動で送り直すことがあり、その接続の失敗も同じ例外で来るので、つながる前の失敗でも結果不明
+        static IEnumerable<TestCaseData> BodylessWrites()
+        {
+            yield return new TestCaseData("Delete");
+        }
+
+        static IEnumerable<TestCaseData> AllWrites() => BodyWrites().Concat(BodylessWrites());
+
+        static Task Write(FileMakerConnection connection, string write) => write switch
+        {
+            "Create" => connection.CreateAsync("Customer", Body("{}")),
+            "Update" => connection.UpdateAsync("Customer", "'C1'", Body("{}")),
+            "UpdateWhere" => connection.UpdateWhereAsync("Customer", "Name eq 'a'", Body("{}")),
+            "ScriptWithParameter" => connection.RunScriptAsync("Echo", "\"a\""),
+            "Delete" => connection.DeleteAsync("Customer", "'C1'"),
+            "ScriptWithoutParameter" => connection.RunScriptAsync("Echo", null),
+            _ => throw new ArgumentException(write),
+        };
+
+        //SecureConnectionError は InnerException が AuthenticationException でないもの (TLS の握手の失敗は下の専用のメッセージ)
+        static readonly HttpRequestError[] NotSentErrorKinds = { HttpRequestError.NameResolutionError, HttpRequestError.ConnectionError, HttpRequestError.SecureConnectionError, HttpRequestError.ProxyTunnelError };
+
+        static IEnumerable<TestCaseData> Combine(IEnumerable<TestCaseData> writes)
+        {
+            foreach (var error in NotSentErrorKinds)
+                foreach (var write in writes)
+                    yield return new TestCaseData(error, write.Arguments[0]);
+        }
+
+        static IEnumerable<TestCaseData> NotSentErrorsWithBody() => Combine(BodyWrites());
+        static IEnumerable<TestCaseData> NotSentErrorsWithoutBody() => Combine(BodylessWrites());
+
+        static HttpRequestException NotConnected(HttpRequestError error) => new(error, "No connection could be made (fms.example.com:443)");
+
+        [TestCaseSource(nameof(NotSentErrorsWithBody))]
+        public void 本文のある書き込みでつながる前の失敗は結果不明にせず送られていないと伝える(HttpRequestError error, string write)
+        {
+            var inner = NotConnected(error);
+            _fake.Throw(_ => true, () => inner);
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Write(_connection, write))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.ServiceUnavailable));
+            Assert.That(e.Message, Is.EqualTo(NotSentMessage));
+            Assert.That(e.Message, Does.Not.Contain("fms.example.com"));
+            Assert.That(e.InnerException, Is.SameAs(inner));
+            //やり直さない
+            Assert.That(_fake.Requests, Has.Count.EqualTo(1));
+            Assert.That(_delays, Is.Empty);
+        }
+
+        [TestCaseSource(nameof(NotSentErrorsWithoutBody))]
+        public void 本文の無い書き込みはつながる前の失敗でも結果不明(HttpRequestError error, string write)
+        {
+            var inner = NotConnected(error);
+            _fake.Throw(_ => true, () => inner);
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Write(_connection, write))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.Message, Does.Not.Contain("nothing was sent").And.Not.Contain("fms.example.com"));
+            Assert.That(e.InnerException, Is.SameAs(inner));
+            Assert.That(_fake.Requests, Has.Count.EqualTo(1));
+            Assert.That(_delays, Is.Empty);
+        }
+
+        [Test]
+        public void 引数なしのスクリプトは空の本文を付けて送り削除は本文なしのまま()
+        {
+            _fake.Throw(_ => true, () => NotConnected(HttpRequestError.ConnectionError));
+            var script = Assert.ThrowsAsync<FileMakerException>(() => _connection.RunScriptAsync("Echo", null))!;
+            Assert.That(script.Message, Is.EqualTo(NotSentMessage));
+            var request = _fake.Requests.Single();
+            Assert.That(request.Method, Is.EqualTo(HttpMethod.Post));
+            Assert.That(request.Body, Is.Empty);
+
+            _fake.Throw(_ => true, () => NotConnected(HttpRequestError.ConnectionError));
+            var delete = Assert.ThrowsAsync<FileMakerException>(() => _connection.DeleteAsync("Customer", "'C1'"))!;
+            Assert.That(delete.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+        }
+
+        //TLS の握手の失敗 (InnerException が AuthenticationException) も、本文のある書き込みと読み出しは専用のメッセージ・本文の無い書き込み (削除) は結果不明
+        static HttpRequestException TlsFailed() => new(HttpRequestError.SecureConnectionError, "The SSL connection could not be established (fms.example.com:443)", new System.Security.Authentication.AuthenticationException("remote certificate is invalid"));
+
+        [TestCaseSource(nameof(BodyWrites))]
+        public void 本文のある書き込みのTLSの失敗は送られていないと伝える(string write)
+        {
+            _fake.Throw(_ => true, TlsFailed);
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Write(_connection, write))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.ServiceUnavailable));
+            Assert.That(e.Message, Is.EqualTo(TlsMessage));
+        }
+
+        [TestCaseSource(nameof(BodylessWrites))]
+        public void 本文の無い書き込みのTLSの失敗は結果不明(string write)
+        {
+            _fake.Throw(_ => true, TlsFailed);
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Write(_connection, write))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.Message, Does.Not.Contain("nothing was sent"));
+        }
+
+        [Test]
+        public void 読み出しのTLSの失敗は専用のメッセージでやり直さない()
+        {
+            _fake.Throw(_ => true, TlsFailed, 4);
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _connection.ReadPageAsync(CustomerUrl))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.ServiceUnavailable));
+            Assert.That(e.Message, Is.EqualTo(TlsMessage));
+            Assert.That(_fake.Requests, Has.Count.EqualTo(1));
+        }
+
+        static IEnumerable<TestCaseData> MaybeSentErrors()
+        {
+            var exceptions = new (string Name, Func<Exception> Create)[]
+            {
+                ("HttpRequestException", () => new HttpRequestException("connection reset (fms.example.com:443)")),
+                ("HttpRequestException.Unknown", () => new HttpRequestException(HttpRequestError.Unknown, "error (fms.example.com:443)")),
+                ("ResponseEnded", () => new HttpRequestException(HttpRequestError.ResponseEnded, "response ended (fms.example.com:443)")),
+                ("TaskCanceledException", () => new TaskCanceledException("timeout at fms.example.com")),
+                ("IOException", () => new IOException("broken pipe at fms.example.com")),
+            };
+            foreach (var exception in exceptions)
+                foreach (var write in AllWrites())
+                    yield return new TestCaseData(exception.Name, exception.Create, write.Arguments[0]);
+        }
+
+        [TestCaseSource(nameof(MaybeSentErrors))]
+        public void 書き込みで分類の無い通信の失敗とタイムアウトは今までどおり結果不明(string name, Func<Exception> exception, string write)
+        {
+            _fake.Throw(_ => true, exception);
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Write(_connection, write))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown), name);
+            Assert.That(e.Message, Does.Not.Contain("fms.example.com"));
+            Assert.That(_fake.Requests, Has.Count.EqualTo(1));
+            Assert.That(_delays, Is.Empty);
+        }
+
+        [TestCase(HttpRequestError.NameResolutionError)]
+        [TestCase(HttpRequestError.ConnectionError)]
+        [TestCase(HttpRequestError.ProxyTunnelError)]
+        public async Task 読み出しはつながる前の失敗も今までどおりやり直す(HttpRequestError error)
+        {
+            _fake.Throw(_ => true, () => NotConnected(error), 3);
+            await _connection.ReadPageAsync(CustomerUrl);
+            Assert.That(_fake.Requests, Has.Count.EqualTo(4));
+        }
+
+        [TestCase(HttpRequestError.NameResolutionError)]
+        [TestCase(HttpRequestError.ConnectionError)]
+        public void 読み出しでつながる前の失敗が続けば今までどおりのメッセージ(HttpRequestError error)
+        {
+            _fake.Throw(_ => true, () => NotConnected(error), 4);
+            var e = Assert.ThrowsAsync<FileMakerException>(() => _connection.ReadPageAsync(CustomerUrl))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.ServiceUnavailable));
+            Assert.That(e.Message, Is.EqualTo("Could not reach FileMaker Server (network error or timeout)."));
+        }
+
+        //実際の通信 (既定の HttpClient) で、誰も待ち受けていないポートへ送る (.NET の例外の分類が ConnectionError になることの確認)
+        static string ClosedLocalHost()
+        {
+            var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return "http://127.0.0.1:" + port;
+        }
+
+        static FileMakerConnection ConnectClosed(string host)
+            => new(new FileMakerConnectionSettings { Name = "FM", Host = host, Database = "Sales", User = "u", Password = "p", TimeoutSeconds = 30 }) { Delay = _ => Task.CompletedTask };
+
+        static void AssertConnectionError(FileMakerException e, string host)
+        {
+            Assert.That(e.Message, Does.Not.Contain("127.0.0.1").And.Not.Contain(new Uri(host).Port.ToString()));
+            Assert.That(e.InnerException, Is.InstanceOf<HttpRequestException>());
+            Assert.That(((HttpRequestException)e.InnerException!).HttpRequestError, Is.EqualTo(HttpRequestError.ConnectionError));
+        }
+
+        [TestCaseSource(nameof(BodyWrites))]
+        public void 実際の通信で待ち受けていない宛先への本文のある書き込みは送られていないと伝える(string write)
+        {
+            var host = ClosedLocalHost();
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Write(ConnectClosed(host), write))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.ServiceUnavailable));
+            Assert.That(e.Message, Is.EqualTo(NotSentMessage));
+            AssertConnectionError(e, host);
+        }
+
+        [TestCaseSource(nameof(BodylessWrites))]
+        public void 実際の通信で待ち受けていない宛先への本文の無い書き込みは結果不明(string write)
+        {
+            var host = ClosedLocalHost();
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Write(ConnectClosed(host), write))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            AssertConnectionError(e, host);
+        }
+
+        [Test]
+        public void 実際の通信で待ち受けていない宛先からの読み出しは今までどおりのメッセージ()
+        {
+            var settings = new FileMakerConnectionSettings { Name = "FM", Host = ClosedLocalHost(), Database = "Sales", User = "u", Password = "p", TimeoutSeconds = 30 };
+            var delays = new List<TimeSpan>();
+            var connection = new FileMakerConnection(settings) { Delay = d => { delays.Add(d); return Task.CompletedTask; } };
+
+            var e = Assert.ThrowsAsync<FileMakerException>(() => connection.ReadPageAsync(connection.TableUrl("Customer") + "?$top=1"))!;
+
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.ServiceUnavailable));
+            Assert.That(e.Message, Is.EqualTo("Could not reach FileMaker Server (network error or timeout)."));
+            //やり直した (4 回送って 3 回待つ)
+            Assert.That(delays, Has.Count.EqualTo(3));
+        }
+
+        // ---------------------------------------------------------------- 送った後に切られた要求 (.NET の自動の送り直し)
+
+        //「nothing was sent」と言い切れる前提: 本文のある要求 (空の本文を含む) は、送った後に応答なしで切られても SocketsHttpHandler が送り直さない。
+        //本物のソケットで、keep-alive の 1 回目 (読み出し) には応答し、同じ接続の次の要求は全部受け取ってから応答せずに切るサーバーへ送る
+
+        static async Task<(FileMakerException Error, DroppingServer Server)> WriteToDroppingServerAsync(string write, bool keepListening)
+        {
+            var server = new DroppingServer(keepListening);
+            var settings = new FileMakerConnectionSettings { Name = "FM", Host = server.Host, Database = "Sales", User = "u", Password = "p", TimeoutSeconds = 10 };
+            var connection = new FileMakerConnection(settings) { Delay = _ => Task.CompletedTask };
+            //1 回目 (読み出し) で接続を作り、プールに戻す
+            await connection.ReadPageAsync(connection.TableUrl("Customer") + "?$top=1");
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Write(connection, write))!;
+            server.Dispose();
+            return (e, server);
+        }
+
+        static readonly HttpRequestError[] NotConnectedKinds = { HttpRequestError.NameResolutionError, HttpRequestError.ConnectionError, HttpRequestError.SecureConnectionError, HttpRequestError.ProxyTunnelError };
+
+        [TestCaseSource(nameof(BodyWrites))]
+        public async Task 本文のある書き込みは送った後に切られても送り直されず結果不明(string write)
+        {
+            var (e, server) = await WriteToDroppingServerAsync(write, keepListening: false);
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.Message, Does.Not.Contain("nothing was sent"));
+            //送り直していれば、待ち受けを止めたので接続の失敗 (ConnectionError) が来る。来たのは切られた応答の失敗
+            Assert.That(e.InnerException, Is.InstanceOf<HttpRequestException>());
+            Assert.That(((HttpRequestException)e.InnerException!).HttpRequestError, Is.Not.AnyOf(NotConnectedKinds));
+            //読み出し 1 件と書き込み 1 件
+            Assert.That(server.Requests, Has.Count.EqualTo(2));
+        }
+
+        [TestCaseSource(nameof(BodyWrites))]
+        public async Task 本文のある書き込みは待ち受けが続いていても送り直されない(string write)
+        {
+            var (e, server) = await WriteToDroppingServerAsync(write, keepListening: true);
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(server.Requests, Has.Count.EqualTo(2));
+            Assert.That(server.Connections, Is.EqualTo(1));
+        }
+
+        [TestCaseSource(nameof(BodylessWrites))]
+        public async Task 本文の無い書き込みは送った後に切られると送り直され再接続の失敗でも結果不明(string write)
+        {
+            var (e, server) = await WriteToDroppingServerAsync(write, keepListening: false);
+            //.NET が送り直し、待ち受けを止めた宛先への接続に失敗する (つながる前の失敗と同じ分類)。それでも 1 回目は届いているので結果不明
+            Assert.That(e.InnerException, Is.InstanceOf<HttpRequestException>());
+            Assert.That(((HttpRequestException)e.InnerException!).HttpRequestError, Is.EqualTo(HttpRequestError.ConnectionError));
+            Assert.That(server.Requests, Has.Count.EqualTo(2));
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.Message, Does.Not.Contain("nothing was sent"));
+        }
+
+        [TestCaseSource(nameof(BodylessWrites))]
+        public async Task 本文の無い書き込みは待ち受けが続いていれば送り直される(string write)
+        {
+            var (e, server) = await WriteToDroppingServerAsync(write, keepListening: true);
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            //読み出し 1 件と、同じ書き込みが 2 回以上 (新しい接続で送り直された)
+            Assert.That(server.Requests.Count, Is.GreaterThanOrEqualTo(3));
+            Assert.That(server.Connections, Is.GreaterThanOrEqualTo(2));
+        }
+
+        //サーバーに届いた要求の形 (2 件目 = 書き込み)
+        static (string Line, string Header, int BodyLength) SecondRequest(DroppingServer server) => server.Requests.ElementAt(1);
+
+        static string[] HeaderLines((string Line, string Header, int BodyLength) request) => request.Header.Split("\r\n");
+
+        static bool HasHeader((string Line, string Header, int BodyLength) request, string name)
+            => HeaderLines(request).Any(e => e.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase));
+
+        [Test]
+        public async Task 引数なしのスクリプトは空の本文をContent_Length_0で送りContent_Typeを付けない()
+        {
+            var (_, server) = await WriteToDroppingServerAsync("ScriptWithoutParameter", keepListening: false);
+            var request = SecondRequest(server);
+            Assert.That(request.Line, Is.EqualTo("POST /fmi/odata/v4/Sales/Script.Echo HTTP/1.1"));
+            Assert.That(HeaderLines(request), Does.Contain("Content-Length: 0"));
+            Assert.That(HasHeader(request, "Content-Type"), Is.False);
+            Assert.That(HasHeader(request, "Transfer-Encoding"), Is.False);
+            Assert.That(request.BodyLength, Is.EqualTo(0));
+        }
+
+        [Test]
+        public async Task 本文nullのPOSTも空の本文のPOSTと同じくContent_Length_0でContent_Typeなし()
+        {
+            //.NET が本文 null の POST に付けるヘッダー (製品が空の本文を付ける前の形) を同じサーバーで見る
+            using var server = new DroppingServer(keepListening: false);
+            using var http = new HttpClient(new SocketsHttpHandler());
+            (await http.GetAsync(server.Host + "/")).Dispose();
+            Assert.ThrowsAsync<HttpRequestException>(() => http.PostAsync(server.Host + "/fmi/odata/v4/Sales/Script.Echo", null));
+            var request = SecondRequest(server);
+            Assert.That(HeaderLines(request), Does.Contain("Content-Length: 0"));
+            Assert.That(HasHeader(request, "Content-Type"), Is.False);
+            Assert.That(HasHeader(request, "Transfer-Encoding"), Is.False);
+            Assert.That(request.BodyLength, Is.EqualTo(0));
+        }
+
+        /// <summary>
+        /// 127.0.0.1 の HTTP サーバー。最初の接続の 1 回目の要求には応答し、2 回目の要求は本文まで受け取ってから応答せずに切る
+        /// (keepListening が false なら切る前に待ち受けも止める = 送り直しの接続は拒まれる)。2 つ目以降の接続の要求も受け取ってから応答せずに切る。
+        /// </summary>
+        sealed class DroppingServer : IDisposable
+        {
+            readonly System.Net.Sockets.TcpListener _listener = new(IPAddress.Loopback, 0);
+            readonly bool _keepListening;
+            readonly Task _loop;
+            int _connections;
+
+            public string Host { get; }
+            /// <summary>受け取った要求 (要求の行・ヘッダー (要求の行を含む)・本文のバイト数)。</summary>
+            public System.Collections.Concurrent.ConcurrentQueue<(string Line, string Header, int BodyLength)> Requests { get; } = new();
+            public int Connections => Volatile.Read(ref _connections);
+
+            public DroppingServer(bool keepListening)
+            {
+                _keepListening = keepListening;
+                _listener.Start();
+                Host = "http://127.0.0.1:" + ((IPEndPoint)_listener.LocalEndpoint).Port;
+                _loop = Task.Run(AcceptLoopAsync);
+            }
+
+            async Task AcceptLoopAsync()
+            {
+                while (true)
+                {
+                    System.Net.Sockets.TcpClient client;
+                    try { client = await _listener.AcceptTcpClientAsync(); }
+                    catch { return; }
+                    var first = Interlocked.Increment(ref _connections) == 1;
+                    _ = Task.Run(() => HandleAsync(client, first));
+                }
+            }
+
+            async Task HandleAsync(System.Net.Sockets.TcpClient client, bool first)
+            {
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    var buffer = new List<byte>();
+                    try
+                    {
+                        if (first)
+                        {
+                            if (!await ReadRequestAsync(stream, buffer)) return;
+                            var body = Encoding.UTF8.GetBytes("{\"value\":[]}");
+                            var head = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\n\r\n");
+                            await stream.WriteAsync(head);
+                            await stream.WriteAsync(body);
+                            await stream.FlushAsync();
+                        }
+                        if (!await ReadRequestAsync(stream, buffer)) return;
+                        //本文まで受け取ってから、応答せずに切る
+                        if (first && !_keepListening) _listener.Stop();
+                    }
+                    catch (IOException)
+                    {
+                    }
+                }
+            }
+
+            //要求を 1 件 (ヘッダーと Content-Length の本文) 読む。読み過ぎた分は buffer に残す
+            async Task<bool> ReadRequestAsync(Stream stream, List<byte> buffer)
+            {
+                var chunk = new byte[8192];
+                int headerEnd;
+                while ((headerEnd = IndexOfHeaderEnd(buffer)) < 0)
+                {
+                    var n = await stream.ReadAsync(chunk);
+                    if (n == 0) return false;
+                    buffer.AddRange(chunk.AsSpan(0, n).ToArray());
+                }
+                var header = Encoding.ASCII.GetString(buffer.GetRange(0, headerEnd).ToArray());
+                var length = 0;
+                foreach (var line in header.Split("\r\n"))
+                    if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) length = int.Parse(line["Content-Length:".Length..].Trim());
+                var total = headerEnd + 4 + length;
+                while (buffer.Count < total)
+                {
+                    var n = await stream.ReadAsync(chunk);
+                    if (n == 0) return false;
+                    buffer.AddRange(chunk.AsSpan(0, n).ToArray());
+                }
+                Requests.Enqueue((header.Split("\r\n")[0], header, length));
+                buffer.RemoveRange(0, total);
+                return true;
+            }
+
+            static int IndexOfHeaderEnd(List<byte> buffer)
+            {
+                for (var i = 0; i + 3 < buffer.Count; i++)
+                    if (buffer[i] == '\r' && buffer[i + 1] == '\n' && buffer[i + 2] == '\r' && buffer[i + 3] == '\n') return i;
+                return -1;
+            }
+
+            public void Dispose()
+            {
+                try { _listener.Stop(); } catch { }
+            }
+        }
+
         /// <summary>localhost の空いているポートで待つ HTTP サーバー (受けた要求を "メソッド パス" で記録する)。</summary>
         sealed class LoopbackServer : IDisposable
         {

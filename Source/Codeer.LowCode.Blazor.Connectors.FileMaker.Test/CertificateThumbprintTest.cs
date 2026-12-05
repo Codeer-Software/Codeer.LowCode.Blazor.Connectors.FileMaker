@@ -161,6 +161,24 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
             Assert.That(_requests, Is.EqualTo(0));
         }
 
+        [Test]
+        public void 本文のある書き込みは拇印が違えばTLSで止まり送られていないと伝える()
+        {
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Connect(ChangeOneDigit(Sha256Of(_certificate))).CreateAsync("Customers", "{}"u8.ToArray()))!;
+            AssertCertificateRejected(e);
+            Assert.That(_requests, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void 本文の無い書き込みは拇印が違えばTLSで止まるが結果不明()
+        {
+            //本文の無い要求は送った後の切断を .NET が自動で送り直すことがあり、送られていないと言い切れない
+            var e = Assert.ThrowsAsync<FileMakerException>(() => Connect(ChangeOneDigit(Sha256Of(_certificate))).DeleteAsync("Customers", "'C1'"))!;
+            Assert.That(e.Kind, Is.EqualTo(FileMakerErrorKind.WriteResultUnknown));
+            Assert.That(e.InnerException!.InnerException, Is.InstanceOf<AuthenticationException>());
+            Assert.That(_requests, Is.EqualTo(0));
+        }
+
         // ---------------------------------------------------------------- 利用者のアカウントの確認 (別の HttpClient) も同じ
 
         [Test]

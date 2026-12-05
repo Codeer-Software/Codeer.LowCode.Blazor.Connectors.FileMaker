@@ -5,7 +5,7 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
-		<Version>0.1.0</Version>
+		<Version>0.1.1</Version>
 		<Authors>Codeer</Authors>
 		<Company>Codeer</Company>
 		<Description>Claris FileMaker connector for Codeer.LowCode.Blazor. Binds modules to tables of files hosted on FileMaker Server as a data source (list, search, create, update and delete through the FileMaker OData API with Basic authentication).</Description>
@@ -16,7 +16,7 @@
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
-		<PackageReleaseNotes>Initial release.</PackageReleaseNotes>
+		<PackageReleaseNotes>Improved handling of connection failures.</PackageReleaseNotes>
 		<PackageId>Codeer.LowCode.Blazor.Connectors.FileMaker.Server</PackageId>
 	</PropertyGroup>
 

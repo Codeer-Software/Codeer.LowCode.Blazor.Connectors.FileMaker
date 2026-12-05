@@ -257,6 +257,64 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.DesignerTest
             Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
         }
 
+        [Test]
+        public void 接続文字列が誤りでも開けてデザインチェックに接続文字列の誤りが1件出て更新はエラーの表示になる()
+        {
+            //必須の Host が無い接続文字列 (メタ情報のファイルも無い)
+            var connectionString = _mock.ConnectionString();
+            var host = $"Host={_mock.Host};";
+            Assert.That(connectionString, Does.Contain(host));
+            _project.WriteDevelopmentSettings(connectionString.Replace(host, ""));
+            File.Delete(_project.MetadataFile);
+            var designer = Launch();
+            designer.SuspendFileWatcher();
+            Thread.Sleep(2000);
+            Assert.That(designer.HasExited, Is.False, "プロジェクトを開ける");
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty, "開いたときにモーダルは出ない");
+            if (designer.CurrentToast != null)
+            {
+                var toast = designer.ReadCurrentToast();
+                TestContext.WriteLine($"開いたときのトースト: [{(toast.IsSuccess ? "成功" : "失敗")}] {toast.Message}");
+            }
+
+            var check = designer.RunDesignCheck();
+            foreach (var e in check) TestContext.WriteLine("デザインチェック: " + e);
+            //接続文字列の誤りが 1 件 (理由に項目名)。メタ情報の更新の案内は出さない (更新しても直らない)
+            var errors = check.Where(e => e.StartsWith("AppSettingsDesignCheckInfo : " + SettingsErrorPrefix(DataSource), StringComparison.Ordinal)
+                || e.StartsWith("AppSettingsDesignCheckInfo : " + SettingsErrorPrefixEnglish(DataSource), StringComparison.Ordinal)).ToList();
+            Assert.That(errors, Has.Count.EqualTo(1));
+            Assert.That(errors[0], Does.Contain("Host"));
+            Assert.That(check, Has.None.Contains(MissingMetadataMessage(DataSource)).And.None.Contains(MissingMetadataMessageEnglish(DataSource)));
+
+            //出力の一覧の行をダブルクリックしても、エラーにならない (全体設定のタブが開く)
+            var rows = designer.RunDesignCheckToOutput(check.Count);
+            foreach (var e in rows) TestContext.WriteLine($"出力の一覧: [{e.CheckerType}] [{e.Position}] {e.Detail}");
+            var index = rows.FindIndex(e => e.Detail.StartsWith(SettingsErrorPrefix(DataSource), StringComparison.Ordinal) || e.Detail.StartsWith(SettingsErrorPrefixEnglish(DataSource), StringComparison.Ordinal));
+            Assert.That(index, Is.GreaterThanOrEqualTo(0));
+            Assert.That(rows[index].CheckerType, Is.EqualTo("AppSettings"));
+            designer.DoubleClickOutputRow(index);
+            designer.WaitFor(designer.IsAppSettingsEditorOpen, Timeout, "app settings editor opened");
+            Thread.Sleep(1000);
+            Assert.That(designer.HasExited, Is.False);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty, "ダブルクリックでエラーのモーダルが出ない");
+
+            //Tools のメニューで更新しても落ちない (エラーのメッセージが出る)
+            designer.ClickExtensionMenu(DesignerSteps.UpdateMenu);
+            var message = designer.WaitForMessageWindowAndClose(Timeout);
+            TestContext.WriteLine("更新のエラー: " + message);
+            Assert.That(message, Does.Contain("Host"));
+            Assert.That(designer.HasExited, Is.False);
+            Assert.That(designer.GetOtherVisibleWindows(), Is.Empty);
+            Assert.That(File.Exists(_project.MetadataFile), Is.False);
+            Assert.That(_mock.RequestCount, Is.EqualTo(0));
+        }
+
+        static string SettingsErrorPrefix(string dataSource)
+            => $"FileMaker のデータソース '{dataSource}' の接続文字列に誤りがあります: ";
+
+        static string SettingsErrorPrefixEnglish(string dataSource)
+            => $"The connection string of the FileMaker data source '{dataSource}' is invalid: ";
+
         static string MissingMetadataMessage(string dataSource)
             => $"FileMaker のデータソース '{dataSource}' のメタ情報がありません。メニューの Tools > FileMaker のメタ情報を更新 を実行してください。";
 

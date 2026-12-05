@@ -6,7 +6,7 @@
 		<UseWPF>true</UseWPF>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
-		<Version>0.1.0</Version>
+		<Version>0.1.1</Version>
 		<Authors>Codeer</Authors>
 		<Company>Codeer</Company>
 		<Description>Designer support for Codeer.LowCode.Blazor.Connectors.FileMaker.Server. Registers the specification document that AI assistants read when designing modules bound to FileMaker tables.</Description>
@@ -17,7 +17,7 @@
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
-		<PackageReleaseNotes>Initial release.</PackageReleaseNotes>
+		<PackageReleaseNotes>Added a design check message for invalid connection strings.</PackageReleaseNotes>
 		<PackageId>Codeer.LowCode.Blazor.Connectors.FileMaker.Designer</PackageId>
 	</PropertyGroup>
 

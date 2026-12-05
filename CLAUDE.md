@@ -35,6 +35,7 @@ Source/
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker/          # クライアント用パッケージ (Razor クラスライブラリ・net8)。FileMakerContainerField (Design / Data / ランタイム / Component)・FileMakerFieldsInitializer
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker.Designer/ # デザイナ用 (WPF)。SpecDocs の登録・メタ情報の更新メニュー・デザイナ用の IDbAccessor
 │   ├── FileMakerDesignerInitializer.cs # Initialize(env) = SpecDocs の登録・FileMakerFieldsInitializer.Initialize() (ツールボックスに出す) / Setup(env) = Tools のメニュー (メタ情報の更新) とデザインチェックの案内 (FileMaker のデータソースを使うモジュールがあり、そのデータソースの表が 1 つも読めない = メタ情報のファイルが無いとき、データソースごとに 1 件「メタ情報がありません。Tools > FileMaker のメタ情報を更新 を実行」。位置なしの AppSettingsDesignCheckInfo) / CreateConnectors (DbAccessor の Connectors に渡すコネクター。定義はプロジェクトのサーバー専用ファイルから読む)
+│                                       # 接続文字列が誤っているデータソースは CreateConnectors が飛ばし (開いても落ちない)、使っていればデザインチェックに「接続文字列に誤りがあります: <検証の文言>」を 1 件 (メタ情報の案内は出さない)。メタ情報の更新は MessageWindow のエラー
 │   └── SpecDocs/FileMaker.md           # AI が FileMaker のモジュールを設計するための仕様 (デザイン側のことだけを書く)
 ├── FileMaker.Mock/                                      # FileMaker の OData API のモック (ASP.NET Core・SQLite のインメモリ)。パッケージにしない
 ├── Codeer.LowCode.Blazor.Connectors.FileMaker.Test/     # NUnit。HTTP の偽物 (Harness/FakeFileMaker) の単体テストと、モック (TestServer) + 本体の ModuleDataIO の結合テスト (Mock*Test・Harness/MockHarness)
@@ -91,8 +92,8 @@ CLB_FILEMAKER_TEST_THUMBPRINT=<拇印> dotnet test Codeer.LowCode.Blazor.Connect
 - デザインはテストごとに `Example/Design` を一時フォルダ (`%TEMP%/FileMakerDesignerTest/<guid>/Design`) に写して開く (リポジトリの `Example/Design` は書き換えない)。写しの `designer.settings.Development.json` (Main = 一時フォルダの SQLite・FileMaker の接続文字列) はテストが書き、終わりにフォルダごと消す
 - 1 回の起動に上限 (120 秒) があり、超えるとそのテストが起動したデザイナだけを止める。待ちは全部タイムアウト付き (既定 30 秒・FileMaker に届かないときのエラーは 60 秒)
 - WebView (Blazor) の中は WPF のラッパーで触れないので、表からのモジュール作成とデザインチェックは対象プロセスの中の API を直接呼ぶ (NetSuite と同じ)
-- モック相手 (7 件): 開く (FileMaker のモジュールを開けてデザインチェック 0 件 = メタ情報の更新の案内も出ない・開くだけでは要求を送らない)・メタ情報の更新 (ファイルを消して / 中身を変えておいて、同じモックから `FileMakerMetadataFile.UpdateAsync` で直接作ったファイルと同じ内容になる・値一覧も入る)・
-  更新の後の表の列 (型) と表からのモジュール作成・モックを止めた / 誤ったパスワード (モックのもの) の更新 (MessageWindow のエラー・ファイルが変わらない)・メタ情報のファイルが無いときの表示 (デザインチェックが本体の「表が無い」6 件 + メタ情報の更新の案内 1 件・出力の一覧で案内の行の位置の欄は空で、ダブルクリックすると全体設定のタブが開きエラーにならない・Tools のメニューで更新すると 0 件に戻る)
+- モック相手 (8 件): 開く (FileMaker のモジュールを開けてデザインチェック 0 件 = メタ情報の更新の案内も出ない・開くだけでは要求を送らない)・メタ情報の更新 (ファイルを消して / 中身を変えておいて、同じモックから `FileMakerMetadataFile.UpdateAsync` で直接作ったファイルと同じ内容になる・値一覧も入る)・
+  更新の後の表の列 (型) と表からのモジュール作成・モックを止めた / 誤ったパスワード (モックのもの) の更新 (MessageWindow のエラー・ファイルが変わらない)・メタ情報のファイルが無いときの表示 (デザインチェックが本体の「表が無い」6 件 + メタ情報の更新の案内 1 件・出力の一覧で案内の行の位置の欄は空で、ダブルクリックすると全体設定のタブが開きエラーにならない・Tools のメニューで更新すると 0 件に戻る)・接続文字列が誤り (Host なし) → 開ける・デザインチェックに「接続文字列に誤りがあります」1 件 (案内は出ない)・その行のダブルクリックと更新のメニューでも落ちない (更新は MessageWindow のエラー)
 - 実物相手 (`LiveFileMakerDesignerTest`・`[Explicit]`・読むだけ): 接続先は `Live*Test` と同じ環境変数 (`CLB_FILEMAKER_TEST_PASSWORD` 必須・`CLB_FILEMAKER_TEST_THUMBPRINT` は接続文字列の `CertificateThumbprint`・HOST / DATABASE / USER は既定あり)。
   デザイナは接続文字列を設定のファイルからしか読まないので、一時フォルダの写しの `designer.settings.Development.json` にだけ書き、テストの終わりに (失敗しても) 消す。誤ったパスワードは送らない
 
@@ -140,7 +141,7 @@ Provider=FileMaker;Host=https://fms.example.com;Database=Sales;User=clb_api;Pass
 | `Database` | ファイル名 (拡張子なし) |
 | `User` / `Password` | `fmodata` の拡張アクセス権を持つファイルアカウント (Basic 認証) |
 | `MaxRows` | ページングなしの読み出しで読む行数の上限 (既定 10000。超えたら黙って切らずにエラー) |
-| `TimeoutSeconds` | 1 要求のタイムアウト (既定 100) |
+| `TimeoutSeconds` | 1 要求のタイムアウト (既定 100)。`int.MaxValue / 1000` (2147483) を超えると `Validate` で `FileMakerException` (HttpClient.Timeout の上限) |
 | `CertificateThumbprint` | 信頼するサーバー証明書の拇印 (SHA-256 = 64 桁 / SHA-1 = 40 桁の 16 進。`:` と空白は無視・大文字小文字を区別しない)。空 (既定) なら OS の検証だけ。下の「接続」の「証明書」 |
 
 `Records` に当たる「対象の表の列挙」は置かない。データソース = そのファイルが OData で公開する全部の表 (`$metadata` 1 回で全部取れる)。絞るなら FileMaker のアカウントのアクセス権で絞る。
@@ -310,14 +311,15 @@ $expand 先の並びは使わない。条件に合う主表の行を全部読み
 - 認証: 要求ごとに `Authorization: Basic` (セッションは無い)
 - 証明書 (`CertificateThumbprint`。2026-12-04): 送信の口は `FileMakerConnectionSettings.CreateHandler` の 1 か所 (連携用の接続と `VerifyAccountAsync` の接続の両方)。OS の検証に通る証明書はそのまま通し、通らないときだけ、サーバー証明書の拇印 (桁数で SHA-256 / SHA-1 を選ぶ) が一致すれば信頼する。
   検証を無効にする設定は作らない (連携用のアカウントのパスワードをなりすましに渡しうる。指定した 1 枚だけ信頼する)。理由: 社内 LAN の FileMaker Server は既定の自己署名の証明書のままのことが多く、正式な証明書を前提にすると導入の最初で止まる。
-  桁数・文字が正しくなければ `Validate` でエラー。同じ接続かの判定 (`GetIdentityKey`) にも正規化した拇印が入る。拇印の合わない接続は TLS で止まり (`ServiceUnavailable`・InnerException に `AuthenticationException`)、HTTP の要求 (パスワード) は送られない。
+  桁数・文字が正しくなければ `Validate` でエラー。同じ接続かの判定 (`GetIdentityKey`) にも正規化した拇印が入る。拇印の合わない接続は TLS で止まり (`ServiceUnavailable`・InnerException に `AuthenticationException`。削除 (本文の無い書き込み) だけは `WriteResultUnknown` = 下の「再試行」)、HTTP の要求 (パスワード) は送られない。
   テスト: `FileMakerConnectionSettingsTest` (読み取り・正規化・Validate・GetIdentityKey) / `CertificateThumbprintTest` (テストの中で作った自己署名の証明書の https の Kestrel にモックを載せて) / `LiveCertificateTest` (実物)
 - リダイレクト (3xx) には従わず `InvalidRequest` にする (書き込みが GET に化ける・本文が別のホストへ送られるため)。書き込みの成功は想定のステータスだけ (作成 201/200/204・更新 200/204・削除 200/204。ほかの 2xx は `WriteResultUnknown`。更新の 201 は行が作られたと分かるエラー)
 - サーバーが返した URL (nextLink・作成の Location) は、相対なら要求した URL に対して解決し、同じ scheme / host / port で `{db}` の下にあるときだけ、認証を付けて GET する (組み直さない・二重にエンコードしない)。それ以外の nextLink はエラー、Location は使わない (キーが読めなければ `WriteResultUnknown`)
 - 件数 (`/$count`) は `text/plain` の数字として読む。数字でなければ `Unknown`。要求の `Accept` は `*/*` (実物 26.0.3 は `text/plain` を含むと 400 / `406`)
 - 問い合わせの URL のカンマは符号化しない (`OData.ToQueryString`)。実物は `$select` / `$orderby` の区切り・関数の引数・`in` の並びの `%2C` を区切りと読まず 400 (`8309` / `-1002`)。文字の値の中は生でも `%2C` でも同じ
 - 定義: `FileMakerConnector` に `FileMakerMetadataFile` を渡せばそのファイルから読む (下の「定義のファイル」)。渡さなければ `GET {db}/$metadata` を 1 回読んでプロセスの間持つ
-- 再試行: 読み出しは 429 / 502 / 503 / 504 / 通信失敗を 3 回まで。書き込みは再試行しない。書き込みを送ったあとの通信失敗・タイムアウト・5xx は `WriteResultUnknown` (実行されたか分からない)
+- 再試行: 読み出しは 429 / 502 / 503 / 504 / 通信失敗を 3 回まで。書き込みは再試行しない。書き込みを送ったあとの通信失敗・タイムアウト・5xx は `WriteResultUnknown` (実行されたか分からない)。
+  ただしつながる前の失敗 (`HttpRequestException.HttpRequestError` が NameResolutionError / ConnectionError / SecureConnectionError / ProxyTunnelError = `IsNotSent`) は送られていないので、本文のある書き込み (作成・更新・条件つきの更新・スクリプト) でも `ServiceUnavailable` ("Could not connect to FileMaker Server, so nothing was sent.")。TLS の握手の失敗 (InnerException が `AuthenticationException`) は先に判定して専用のメッセージ (読み出しと本文のある書き込み)。本文の無い書き込み (`request.Content == null` = 削除だけ) は、つながる前の失敗でも TLS の失敗でも `WriteResultUnknown` (送った後に応答なしで切られると SocketsHttpHandler が自動で送り直し (待ち受けが続けば何度も)、その接続の失敗が同じ分類で上がるので「送られていない」と言い切れない)。本文のある要求は送り直されない (前提。`FileMakerConnectionTest` の「送った後に切られた要求」が本物のソケットで固定)。そのため本文の無い POST (引数なしのスクリプト) には `SendAsync` が空の本文を付ける (送る形は本文 null と同じ `Content-Length: 0`・`Content-Type` なし。スクリプトが送り直しで 2 回以上動かない)。分類の無い例外 (HTTP の送信を差し替えたとき)・タイムアウトは今までどおり結果不明
 - エラー: `FileMakerException` (`Kind`: Authentication / NotFound / InvalidRequest / NotSupported / ServiceUnavailable / WriteResultUnknown / Unknown)。ファイルを開けない `802` (実物は 501) は NotFound だが、「表・行・ファイルが無い」として読み飛ばす所 (値一覧のシステムの表・オブジェクトフィールドの読み出し) では除く (`IsFileUnavailable`)。長すぎる URL の 414 は InvalidRequest。応答の `error.code` (文字のまま。`-1023` のような負の値もある) / `error.message` を入れる。JSON でないエラーの応答も `FileMakerException` にする。パスワード・接続文字列は入れない
 
 ### 定義のファイル (FileMakerMetadataFile)

@@ -677,6 +677,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
         //更新は 201 (行が作られた) も受け取ってから UpdateAsync でエラーにする (想定外の応答 = 結果不明 ではなく、行が作られたと分かるので)
         static readonly HttpStatusCode[] UpdateSuccess = { HttpStatusCode.OK, HttpStatusCode.NoContent, HttpStatusCode.Created };
 
+        //接続が出来る前の失敗 (名前の解決・接続・TLS・プロキシ)。要求は送られていない。HTTP の送信を差し替えたとき (テスト・プロキシ) など、分類の無い例外は「送られたかもしれない」として扱う
+        static bool IsNotSent(Exception e)
+            => e is HttpRequestException { HttpRequestError: HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError };
+
         /// <summary>
         /// Basic 認証を付けて送る。読み出し (isRead) は一時的な失敗 (429・502・503・504・通信の失敗) を 3 回までやり直す。
         /// 書き込みはやり直さず、送ったあと応答を受け取れなかった・5xx・想定外の 2xx が返ったら「結果不明」にする (同じ作成をもう一度送らない)。
@@ -694,6 +698,9 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                 HttpResponseMessage response;
                 using (var request = createRequest())
                 {
+                    //本文の無い POST には空の本文を付ける (送る内容は同じ = Content-Length: 0)。本文の無い要求は、送った後に応答なしで切られると .NET が自動で送り直すので、
+                    //スクリプトの実行などが 2 回以上動くことがある。本文があれば送り直されない
+                    if (request.Method == HttpMethod.Post && request.Content == null) request.Content = new ByteArrayContent([]);
                     request.Headers.Authorization = account == null ? CreateAuthorization() : CreateAuthorization(account.Value.Name, account.Value.Password);
                     try
                     {
@@ -702,8 +709,13 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Server
                     catch (Exception e) when (e is HttpRequestException || e is TaskCanceledException || e is IOException)
                     {
                         //TLS の握手が成り立たなかった (多くはサーバー証明書を信頼できないとき。バージョンの不一致・TLS でない相手も同じ形の例外)。要求もパスワードも送られていない。送り直しても直らないので、やり直さず、書き込みも結果不明にしない
-                        if (e is HttpRequestException && e.InnerException is System.Security.Authentication.AuthenticationException)
+                        //本文の無い書き込み (削除。POST には上で空の本文を付けている) は、送った後の切断を .NET が自動で送り直すことがあり、その送り直しの接続の失敗がここに来る。「送られていない」と言い切れないので結果不明のままにする
+                        var isSentUncertain = !isRead && request.Content == null;
+                        if (!isSentUncertain && e is HttpRequestException && e.InnerException is System.Security.Authentication.AuthenticationException)
                             throw new FileMakerException("Could not establish a TLS connection to FileMaker Server, so nothing was sent. Usually the server certificate is not trusted: install a certificate trusted by this machine on FileMaker Server, or set CertificateThumbprint in the connection string to the thumbprint of its certificate.", FileMakerErrorKind.ServiceUnavailable, e);
+                        //書き込みでも、つながる前の失敗なら「結果不明」にしない (送られていない)
+                        if (!isRead && !isSentUncertain && IsNotSent(e))
+                            throw new FileMakerException("Could not connect to FileMaker Server, so nothing was sent.", FileMakerErrorKind.ServiceUnavailable, e);
                         if (!isRead)
                             throw new FileMakerException("The request was sent to FileMaker but no response was received. Whether it was processed is unknown. Check the record in FileMaker before retrying.", FileMakerErrorKind.WriteResultUnknown, e);
                         if (retry && attempt < MaxAttempts)

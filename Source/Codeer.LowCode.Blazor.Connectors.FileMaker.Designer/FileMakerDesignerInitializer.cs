@@ -57,7 +57,10 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Designer
             var used = environment.GetDesignData().Modules.ToList().Select(e => e.DataSourceName).ToHashSet();
             foreach (var dataSource in environment.GetDesignerSettings().DataSources)
             {
-                if (FileMakerConnectionSettings.FromDataSource(dataSource) == null || !used.Contains(dataSource.Name)) continue;
+                var settings = ReadSettings(dataSource, out var error);
+                if (!used.Contains(dataSource.Name)) continue;
+                if (error != null) { result.Add(CreateSettingsError(dataSource.Name, error)); continue; }
+                if (settings == null) continue;
                 if (0 < environment.GetDbInfo(dataSource.Name).Count) continue;
                 result.Add(new AppSettingsDesignCheckInfo
                 {
@@ -69,6 +72,43 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Designer
             return result;
         }
 
+        //データソースの設定を読む。FileMaker のデータソースでなければ null。接続文字列が誤っていれば null を返し、error に理由 (検証の文言。API キー・パスワード・鍵は入らない)
+        static FileMakerConnectionSettings? ReadSettings(DataSource dataSource, out string? error)
+        {
+            error = null;
+            try
+            {
+                var settings = FileMakerConnectionSettings.FromDataSource(dataSource);
+                //必須の項目・URL などの検証も通す (接続を作ると検証される)
+                if (settings != null) FileMakerConnection.FromDataSources([dataSource]);
+                return settings;
+            }
+            catch (FileMakerException e)
+            {
+                error = e.Message;
+                return null;
+            }
+        }
+
+        static DesignCheckInfo CreateSettingsError(string dataSourceName, string error)
+            => new AppSettingsDesignCheckInfo
+            {
+                Message = IsJapanese
+                    ? $"FileMaker のデータソース '{dataSourceName}' の接続文字列に誤りがあります: {error}"
+                    : $"The connection string of the FileMaker data source '{dataSourceName}' is invalid: {error}",
+            };
+
+        //接続文字列が誤っているデータソースは飛ばす (例外にするとプロジェクトを開いた時点でデザイナが止まる。誤りはデザインチェックとメタ情報の更新で伝える)
+        static List<FileMakerConnection> GetValidConnections(IEnumerable<DataSource> dataSources)
+        {
+            var list = new List<FileMakerConnection>();
+            foreach (var dataSource in dataSources)
+            {
+                if (ReadSettings(dataSource, out _) != null) list.AddRange(FileMakerConnection.FromDataSources([dataSource]));
+            }
+            return list;
+        }
+
         /// <summary>
         /// デザイナ用の FileMaker のコネクター (IDbAccessorFactory の実装で、DbAccessor の Connectors に渡す)。dataSources のうち FileMaker のデータソースごとに 1 つ。
         /// FileMaker の表の定義はプロジェクトのメタ情報のファイル (サーバー専用ファイル) から読む。プロジェクトを開いていなければ FileMaker の $metadata を読む。
@@ -77,7 +117,7 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Designer
         {
             var directory = GetProjectDirectory();
             var metadataFile = string.IsNullOrEmpty(directory) ? null : FileMakerMetadataFile.FromProject(directory);
-            return FileMakerConnection.FromDataSources(dataSources).Select(e => (IDataSourceConnector)new FileMakerConnector(e, metadataFile)).ToArray();
+            return GetValidConnections(dataSources).Select(e => (IDataSourceConnector)new FileMakerConnector(e, metadataFile)).ToArray();
         }
 
         static string? GetProjectDirectory()

@@ -73,6 +73,40 @@ namespace Codeer.LowCode.Blazor.Connectors.FileMaker.Test
         public void 接続は設定を確かめる()
             => Assert.Throws<FileMakerException>(() => new FileMakerConnection(TestConnections.CreateSettings(e => e.Host = "http://fms.example.com")));
 
+        // ---------------------------------------------------------------- タイムアウトの上限
+
+        [Test]
+        public void TimeoutSecondsは2147483まで()
+        {
+            var settings = TestConnections.CreateSettings(e => e.TimeoutSeconds = 2147483);
+            Assert.DoesNotThrow(() => settings.Validate());
+            Assert.DoesNotThrow(() => new FileMakerConnection(settings));
+        }
+
+        [TestCase(2147484)]
+        [TestCase(int.MaxValue)]
+        public void TimeoutSecondsが大きすぎればエラー(int seconds)
+        {
+            var settings = TestConnections.CreateSettings(e => e.TimeoutSeconds = seconds);
+            var e = Assert.Throws<FileMakerException>(() => settings.Validate())!;
+            Assert.That(e.Message, Does.Contain("TimeoutSeconds must be 2147483 or less."));
+            //接続も作らない (HttpClient の ArgumentOutOfRangeException にしない)
+            Assert.Throws<FileMakerException>(() => new FileMakerConnection(settings));
+        }
+
+        [Test]
+        public void FromDataSourcesでもTimeoutSecondsが大きすぎればコネクターの例外()
+        {
+            var source = new DataSource
+            {
+                Name = "FM",
+                DataSourceType = DataSourceType.Connector,
+                ConnectionString = $"Provider=FileMaker;Host=https://fms.example.com;Database=Timeout{Guid.NewGuid():N};User=u;Password=p;TimeoutSeconds=2147484",
+            };
+            var e = Assert.Throws<FileMakerException>(() => FileMakerConnection.FromDataSources(new[] { source }))!;
+            Assert.That(e.Message, Is.EqualTo("FileMaker data source 'FM': TimeoutSeconds must be 2147483 or less."));
+        }
+
         // ---------------------------------------------------------------- 証明書の拇印 (CertificateThumbprint)
 
         const string Sha1 = "A1B2C3D4E5F60718293A4B5C6D7E8F9012345678";
