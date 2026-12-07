@@ -66,6 +66,8 @@ dotnet test Codeer.LowCode.Blazor.Connectors.FileMaker.Test -m:1
 
 ### 実物を相手にしたテストの接続情報
 
+実物のテストの環境 (FileMaker Server・検証用のファイル・アカウント) の作り方と、テストの流し方は [TestEnvironment.md](TestEnvironment.md) にあります。
+
 接続先とパスワードは環境変数で渡します (プロセスかユーザーの環境変数)。値をコード・設定のファイル・文書に書きません。
 
 | 環境変数 | 内容 |
@@ -96,14 +98,12 @@ dotnet test Codeer.LowCode.Blazor.Connectors.FileMaker.Test -m:1
 
 ### 実物の検証用のファイルはリポジトリに無い
 
-実物のテストが相手にしていた FileMaker のファイル (`CLBFileMakerTest`。モックと同じ表・値一覧・スクリプト・権限の違うアカウントを設定したもの) と、それを動かしていた FileMaker Server は、前任者の手元の検証環境にあり、リポジトリには入っていません。作り方の手順書もリポジトリにはありません。
-実物で確かめ直すときは、FileMaker Server の評価版 (45 日) を用意し、ファイルを作り直します。手がかりは次のとおりです。
-
-- 表・値一覧・スクリプトの形: `Source/FileMaker.Mock/mock-data.json` と [FileMakerMock.md](FileMakerMock.md)
-- テストが前提にしている表・アカウント: `Harness/LiveSchemaHarness.cs` と各 `Live*Test` の冒頭のコメント (表 `Attachments` / `Validations` / `StatusMaster`、ゲストを有効にした別のファイルなども使います)
-- 評価版の入手と試験の準備: [05_filemaker_odata_research_results.md](05_filemaker_odata_research_results.md) の「付録1」
+実物のテストが相手にしていた FileMaker のファイル (`CLBFileMakerTest`。モックと同じ表・値一覧・スクリプト・権限の違うアカウントを設定したもの) と、それを動かしていた FileMaker Server は、前任者の手元の検証環境にあり、リポジトリには入っていません。
+実物で確かめ直すときは、FileMaker Server の評価版 (45 日) を用意し、ファイルを作り直します。手順とファイルの仕様 (テストのコードから拾ったもの) は [TestEnvironment.md](TestEnvironment.md) にあります。Claude Code に「`Docs/TestEnvironment.md` に沿って実物のテスト環境を作りたい」と頼めば、会話しながら進められます。
 
 ### 実物を相手にするときの注意
+
+くわしくは [TestEnvironment.md](TestEnvironment.md) の「つまずく所」。主なもの:
 
 - 誤ったパスワードを続けて送ると、連携用のアカウントが約 5 分ロックされます。そのため「誤ったパスワード」のテストはまとめて流していません
 - `LiveFileMakerTest` は元の表に行を残すので、普段は流しません

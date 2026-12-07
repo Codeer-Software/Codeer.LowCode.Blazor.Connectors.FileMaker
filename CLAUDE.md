@@ -494,12 +494,10 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 
 ## 実物の検証環境 (リポに無いもの)
 
-- 実物のテスト (`Live*Test`・`LiveFileMakerDesignerTest`) が相手にしていた FileMaker Server (26.0.3 評価版・WSL 2 の Ubuntu 24.04・`https://localhost`・既定の自己署名の証明書) と検証用のファイル `CLBFileMakerTest` は、前任者の手元にあり、リポには入っていない。ファイルの作り方の手順書もリポに無い。
-  作り直すときの手がかりは、モックの `mock-data.json` (表・値一覧・スクリプト)・`Harness/LiveSchemaHarness.cs` と各 `Live*Test` の冒頭のコメント (表 `Attachments` / `Validations` / `StatusMaster`・権限の違うアカウント・ゲストを有効にした別のファイル)
-- 接続先とパスワードは環境変数 (`Harness/LiveHarness.cs` の `LiveEnv`)。権限の違うアカウントのパスワードは `CLB_FILEMAKER_TEST_<種類>_PASSWORD` (無ければそのテストは飛ばす)
-- WSL 2 で FileMaker Server を動かすと、WSL は使っていないと止まり FileMaker Server も落ちる。WSL のプロセスを 1 つ動かし続けておく (例 `wsl.exe -d Ubuntu -- sleep infinity` をバックグラウンドで)
-- 実物のテストを流している間は、同じファイルを FileMaker Pro で操作しない
-- テストの後は、作った行が残っていないことを `$count` で確かめる (前任者は検証用のファイルの各表が 0 件・`StatusMaster` が 3 件・`CLBBulk` が無いことを見ていた)
+- **作り方・接続情報の置き方・テストの流し方は `Docs/TestEnvironment.md`** (検証用のファイルの表・フィールド・値一覧・スクリプト・アカウントの仕様をテストのコードから拾ったもの)。実物のテストの環境を作る・直すときはまずこれを読む
+- 前任者が使っていた FileMaker Server (26.0.3 評価版・WSL 2 の Ubuntu 24.04・`https://localhost`・既定の自己署名の証明書) と検証用のファイル `CLBFileMakerTest` / `CLBFileMakerGuest` は、リポには入っていない (引き継いでいない)
+- 接続先とパスワードは環境変数 (`Harness/LiveHarness.cs` の `LiveEnv`)。値はコード・文書に書かない
+- テストが前提にする表・アカウントを変えたら `Docs/TestEnvironment.md` も直す
 
 ## 未検証・未実装 (2026-12-04 時点)
 
