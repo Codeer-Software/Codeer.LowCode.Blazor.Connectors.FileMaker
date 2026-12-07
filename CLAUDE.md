@@ -1,13 +1,21 @@
 # Codeer.LowCode.Blazor.Connectors.FileMaker - Project Guide
 
+引き継ぎの入口は `Docs/Handover.md` (人が読む現在地・準備・次にやること)。
+
 ## プロジェクト概要
 
 Codeer.LowCode.Blazor (CLB) のモジュールを Claris FileMaker (FileMaker Server がホストするファイル) のテーブルに結び付けるコネクター。
 NuGet パッケージ `Codeer.LowCode.Blazor.Connectors.FileMaker.Server` / `Codeer.LowCode.Blazor.Connectors.FileMaker.Designer` (MIT) として配布する。
 
 - **ターゲット**: .NET 8.0 / C# (Nullable 有効, ImplicitUsings 有効)
-- **本体リポジトリ**: `C:\tfs\codeer\Codeer.LowCode.Blazor` (参照用、直接編集しない)。本体は NuGet パッケージで参照する
-- **作りの手本**: `C:\GitHub\Codeer.LowCode.Blazor.Connectors.NetSuite` (同じ構成の先行コネクター。プロジェクトの分け方・csproj・テストのハーネス・Example・Designer の結線はここに揃える)
+- **本体**: NuGet パッケージ `Codeer.LowCode.Blazor` で参照する (ビルドとテストはパッケージだけでできる)。
+  本体のソース (社内のリポジトリ `Codeer.LowCode.Blazor`。公開していない) は参照用で、直接編集しない。
+  コネクターの約束 (条件の形・空の値・日時・並び・書き込み) は、マニュアルの「データソースのコネクターを作る」
+  (https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Manual/blob/main/JP/user_code/data_source_connector.md) にある
+- **作りの手本**: `Codeer.LowCode.Blazor.Connectors.NetSuite` (https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.NetSuite 。手元に無ければこのリポの隣に clone して読む。同じ構成の先行コネクター。プロジェクトの分け方・csproj・テストのハーネス・Example・Designer の結線はここに揃える)。
+  兄弟の `Codeer.LowCode.Blazor.Connectors.Pleasanter` (https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.Pleasanter) とも同じ形。
+  結合・集計をメモリで行う部品などは各リポが写しで持つ (共通化は先送りと決めてある)。接続の失敗の扱いなど 3 本に共通する不具合は、3 本をそろえて直す (0.1.1 はそうした)
+- **現在地と次にやること**: `Docs/Handover.md` と `Docs/TODO.md`
 - **利用者向けドキュメント**: `Docs/FileMaker.md` / モックは `Docs/FileMakerMock.md` / サンプルは `Docs/Example.md`
 - **TODO**: `Docs/TODO.md` (これから対応する予定のもの。TODO はこのファイルに置いて Git で管理する)
 - **調査資料**: `Docs/01_filemaker_api_inventory.md` (API 調査) / `Docs/02_filemaker_connector_spec.md` (仕様案。外部の調査者の提案で、このリポの決定ではない) /
@@ -74,7 +82,10 @@ MSBUILDDISABLENODEREUSE=1 dotnet test Codeer.LowCode.Blazor.Connectors.FileMaker
 テストは `FileMaker.Mock` も参照してビルドする (結合テストはモックの `mock-data.json` を使い、テストごとにモックを作り直す)。結合テストだけ流すなら `--filter "FullyQualifiedName~Mock"`。
 
 `.Designer` と `Example/LowCodeApp.Designer` は WPF なので dotnet CLI ではなく VS の MSBuild でビルドする
-(`"C:/Program Files/Microsoft Visual Studio/2022/Professional/MSBuild/Current/Bin/MSBuild.exe" <csproj> -restore -m:1 -v:m -p:UseSharedCompilation=false`)。
+(`"C:/Program Files/Microsoft Visual Studio/2022/Professional/MSBuild/Current/Bin/MSBuild.exe" <csproj> -restore -m:1 -v:m -p:UseSharedCompilation=false`。
+パスの `Professional` は入れた VS のエディションに読み替える (Community / Enterprise)。以下のコマンドも同じ)。
+
+参照するパッケージは nuget.org から取る (`NuGet.config` は置いていない)。Example の Web アプリは net10 なので .NET 10 SDK も要る。
 
 ### GUI テスト (DesignerTest)
 
@@ -472,6 +483,24 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
 - 公開リポジトリ。ホスト名・アカウント・パスワードの実物をコード・テスト・ドキュメントに書かない
 - 利用者向けの文書 (README・Docs) は日本語。会社名の表記は Codeer
 
+## 版と公開
+
+- 公開済み (nuget.org・2026-12-05): `.Server` 0.1.1・`.Designer` 0.1.1・無印 0.1.0。参照する本体は `Codeer.LowCode.Blazor` / `Codeer.LowCode.Blazor.Designer` 1.3.76。Git のタグは付けていない
+- 3 つの csproj は `GeneratePackageOnBuild` なので、Release でビルドすると nupkg ができる。版 (`<Version>`) は変えたパッケージだけ上げる (無印は 0.1.1 で変えていないので 0.1.0 のまま)
+- 公開済みの版の番号で作り直さない。次に直したら 0.1.2 以降
+- `PackageReleaseNotes` は英語で、機能名 1 行ほどに短く。版を上げるたびに前の版の文を消して書き直す
+- 公開 (nuget.org への push) は、パッケージの公開の権限を持つ人が行う。公開の後、nuget.org の版の一覧に出ていることを確かめる
+- 本体のパッケージの版を上げたら、本体の `ModuleDataIO` を通すテスト (`Mock*Test`) で確かめる
+
+## 実物の検証環境 (リポに無いもの)
+
+- 実物のテスト (`Live*Test`・`LiveFileMakerDesignerTest`) が相手にしていた FileMaker Server (26.0.3 評価版・WSL 2 の Ubuntu 24.04・`https://localhost`・既定の自己署名の証明書) と検証用のファイル `CLBFileMakerTest` は、前任者の手元にあり、リポには入っていない。ファイルの作り方の手順書もリポに無い。
+  作り直すときの手がかりは、モックの `mock-data.json` (表・値一覧・スクリプト)・`Harness/LiveSchemaHarness.cs` と各 `Live*Test` の冒頭のコメント (表 `Attachments` / `Validations` / `StatusMaster`・権限の違うアカウント・ゲストを有効にした別のファイル)
+- 接続先とパスワードは環境変数 (`Harness/LiveHarness.cs` の `LiveEnv`)。権限の違うアカウントのパスワードは `CLB_FILEMAKER_TEST_<種類>_PASSWORD` (無ければそのテストは飛ばす)
+- WSL 2 で FileMaker Server を動かすと、WSL は使っていないと止まり FileMaker Server も落ちる。WSL のプロセスを 1 つ動かし続けておく (例 `wsl.exe -d Ubuntu -- sleep infinity` をバックグラウンドで)
+- 実物のテストを流している間は、同じファイルを FileMaker Pro で操作しない
+- テストの後は、作った行が残っていないことを `$count` で確かめる (前任者は検証用のファイルの各表が 0 件・`StatusMaster` が 3 件・`CLBBulk` が無いことを見ていた)
+
 ## 未検証・未実装 (2026-12-04 時点)
 
 **実物で確かめたのは、表 1 つ (`CLBFileMakerTest`。2026-12-03) と、モックと同じ 7 表などを設定した検証用のファイル (2026-12-04。下の「2026-12-04 に確かめたこと」) で出来ることまで** (FileMaker Server 26.0.3 評価版・WSL 2 の Ubuntu 24.04・`https://localhost`)。ほかのテストは HTTP の偽物とモックが相手。
@@ -546,7 +575,7 @@ OData API のうちコネクターが使う部分を SQLite のインメモリ�
   (ロック中の行は条件つきの更新も 400 / `301` の例外 = `LiveLockTest` で確認済み。複数行の条件つき更新の途中の失敗は、コネクターの条件つきの更新がいつもキーの一致を条件に含み 1 行だけが対象なので当てはまらない)
 - **`$metadata` のほかの形**: 表名の日本語・空白・引用符、Nullable の付き方、`return=representation` の応答と `OData-EntityId`
 - **アカウント**: identityScript の `Get ( CurrentPrivilegeSetName )` との違い
-- **環境**: FileMaker Cloud、Windows 版の FileMaker Server・リバースプロキシを挟んだ構成 (URL の長さの上限など)、ファイルを閉じた状態の応答 (FileMaker Server の管理コンソールの資格情報が要る。開閉のスクリプトは `Local\FMLoginProbe` に用意済み)、索引の言語を変えたフィールドの比較と並び、26.0.3 以外の版
+- **環境**: FileMaker Cloud、Windows 版の FileMaker Server・リバースプロキシを挟んだ構成 (URL の長さの上限など)、ファイルを閉じた状態の応答 (FileMaker Server の管理コンソールの資格情報が要る。ファイルの開閉に使う道具はリポに無い)、索引の言語を変えたフィールドの比較と並び、26.0.3 以外の版
 
 未実装 (コネクターが未対応なだけで、FileMaker の制限ではないもの):
 
