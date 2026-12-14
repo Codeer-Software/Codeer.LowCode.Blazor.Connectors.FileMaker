@@ -5,18 +5,19 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
-		<Version>0.1.1</Version>
+		<Version>0.2.0</Version>
+		<PackageIcon>IconNuget.png</PackageIcon>
 		<Authors>Codeer</Authors>
 		<Company>Codeer</Company>
-		<Description>Claris FileMaker connector for Codeer.LowCode.Blazor. Binds modules to tables of files hosted on FileMaker Server as a data source (list, search, create, update and delete through the FileMaker OData API with Basic authentication).</Description>
+		<Description>Claris FileMaker connector for Elaphos. Binds modules to tables of files hosted on FileMaker Server as a data source (list, search, create, update and delete through the FileMaker OData API with Basic authentication).</Description>
 		<PackageProjectUrl>https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.FileMaker</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.FileMaker</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
-		<PackageTags>Blazor;LowCode;Codeer;FileMaker;Claris;OData;Connector</PackageTags>
+		<PackageTags>Blazor;LowCode;Codeer;Elaphos;FileMaker;Claris;OData;Connector</PackageTags>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
-		<PackageReleaseNotes>Improved handling of connection failures.</PackageReleaseNotes>
+		<PackageReleaseNotes>Rebranded as Elaphos (package IDs and namespaces are unchanged).</PackageReleaseNotes>
 		<PackageId>Codeer.LowCode.Blazor.Connectors.FileMaker.Server</PackageId>
 	</PropertyGroup>
 
@@ -36,4 +37,7 @@
 		<None Include="..\..\LICENSE" Pack="true" PackagePath="\" />
 	</ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\IconNuget.png" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 </Project>

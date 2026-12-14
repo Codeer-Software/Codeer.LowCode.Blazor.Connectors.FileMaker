@@ -6,18 +6,19 @@
 		<UseWPF>true</UseWPF>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
-		<Version>0.1.1</Version>
+		<Version>0.2.0</Version>
+		<PackageIcon>IconNuget.png</PackageIcon>
 		<Authors>Codeer</Authors>
 		<Company>Codeer</Company>
 		<Description>Designer support for Codeer.LowCode.Blazor.Connectors.FileMaker.Server. Registers the specification document that AI assistants read when designing modules bound to FileMaker tables.</Description>
 		<PackageProjectUrl>https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.FileMaker</PackageProjectUrl>
 		<RepositoryUrl>https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Connectors.FileMaker</RepositoryUrl>
 		<RepositoryType>git</RepositoryType>
-		<PackageTags>Blazor;LowCode;Codeer;FileMaker;Claris;Designer</PackageTags>
+		<PackageTags>Blazor;LowCode;Codeer;Elaphos;FileMaker;Claris;Designer</PackageTags>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
 		<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
-		<PackageReleaseNotes>Added a design check message for invalid connection strings.</PackageReleaseNotes>
+		<PackageReleaseNotes>Rebranded as Elaphos (package IDs and namespaces are unchanged).</PackageReleaseNotes>
 		<PackageId>Codeer.LowCode.Blazor.Connectors.FileMaker.Designer</PackageId>
 	</PropertyGroup>
 
@@ -44,4 +45,7 @@
 		</EmbeddedResource>
 	</ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\IconNuget.png" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
 </Project>

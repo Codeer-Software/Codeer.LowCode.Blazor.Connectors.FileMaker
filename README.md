@@ -1,6 +1,6 @@
 # Codeer.LowCode.Blazor.Connectors.FileMaker
 
-[Codeer.LowCode.Blazor](https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Manual) のモジュールを、Claris FileMaker (FileMaker Server がホストするファイル) の表に結び付けるコネクターです。
+[Elaphos](https://github.com/Codeer-Software/Codeer.LowCode.Blazor.Manual) (NuGet: `Codeer.LowCode.Blazor`) のモジュールを、Claris FileMaker (FileMaker Server がホストするファイル) の表に結び付けるコネクターです。
 
 FileMaker をデータソースの 1 つとして登録すると、DB のテーブルと同じ手順で FileMaker の表からモジュールを作れます。
 一覧・検索・詳細・保存といったいつもの操作が、そのまま FileMaker の読み書きになります。

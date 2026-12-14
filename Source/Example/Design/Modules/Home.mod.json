@@ -2,7 +2,7 @@
   "Name": "Home",
   "Fields": [
     {
-      "Text": "Hello world, This is Codeer.LowCode.Blazor!",
+      "Text": "Hello world, This is Elaphos!",
       "Style": "H1",
       "Name": "TitleLabel",
       "TypeFullName": "Codeer.LowCode.Blazor.Repository.Design.LabelFieldDesign"

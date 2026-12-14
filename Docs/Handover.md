@@ -4,7 +4,7 @@ Codeer.LowCode.Blazor.Connectors.FileMaker の作業を引き継ぐ人が、最�
 
 ## これは何か
 
-Codeer.LowCode.Blazor (CLB) のモジュールを、Claris FileMaker (FileMaker Server がホストするファイル) の表に結び付けるコネクターです。
+Elaphos (旧称 Codeer.LowCode.Blazor・略称 CLB) のモジュールを、Claris FileMaker (FileMaker Server がホストするファイル) の表に結び付けるコネクターです。
 FileMaker をデータソースの 1 つとして登録すると、DB のテーブルと同じ手順で FileMaker の表からモジュールを作れます。
 
 | パッケージ | 入れる所 | 内容 |
